@@ -15,6 +15,7 @@ from . import geometry as G
 
 PROC_W = 1920            # 作り直す映像の長い辺の最大（画素）。解析の骨格検出は 1280 なので十分
 MAX_W, MAX_H = 3200, 1800  # 作り直した映像の大きさの上限
+STEP = 8                 # 対応表を計算する格子の間隔（画素）
 MOVE_TH = 1.0            # カメラの向きの変化がこの角度（度）以下なら、固定したカメラとみなして作り直さない
 
 
@@ -173,8 +174,12 @@ def render(src, t0, t1, info, est, out, log=print):
     k = min(1.0, MAX_W / Wo, MAX_H / Ho)
     f *= k
     Wo, Ho = int(round(Wo * k / 2)) * 2, int(round(Ho * k / 2)) * 2
-    xs = (np.arange(Wo) + 0.5 - Wo / 2) / f
-    ys = (np.arange(Ho) + 0.5 - Ho / 2) / f
+    # 対応表（作る映像の画素 → 元の映像の画素）は、STEP 画素ごとの粗い格子で計算して広げる（なめらかなので誤差は小さい。
+    # 全部の画素で計算すると、Colab の CPU では 40 秒の動画に数百秒かかった。2026-12-16）
+    # 格子点 i は画素 (i-1)*STEP + (STEP-1)/2（cv2.resize で STEP 倍に広げて STEP 画素切り落とすと、画素の位置がちょうど合う）
+    gw, gh = Wo // STEP + 3, Ho // STEP + 3
+    xs = ((np.arange(gw) - 1) * STEP + (STEP - 1) / 2 + 0.5 - Wo / 2) / f
+    ys = ((np.arange(gh) - 1) * STEP + (STEP - 1) / 2 + 0.5 - Ho / 2) / f
     PH, TT = np.meshgrid(xs, ys)
     U = np.stack([np.sin(PH), TT, np.cos(PH)], -1).astype(np.float32)
     U /= np.linalg.norm(U, axis=-1, keepdims=True)
@@ -189,9 +194,16 @@ def render(src, t0, t1, info, est, out, log=print):
         vv = U.reshape(-1, 3) @ N[n].astype(np.float32)      # 作る映像の光線 u → そのコマのカメラの光線 v = N^T u
         p = G.ray_to_src(vv.astype(np.float64), W, H) * sc
         bad = vv[:, 2] <= 1e-3 if G.SRC_LENS in ('rect', 'cyl') else np.zeros(len(vv), bool)
-        p[bad] = -10
-        mx = p[:, 0].reshape(Ho, Wo).astype(np.float32)
-        my = p[:, 1].reshape(Ho, Wo).astype(np.float32)
+        p[bad] = 0
+        # 粗い格子 → 全部の画素
+        mx = cv2.resize(p[:, 0].reshape(gh, gw).astype(np.float32), (gw * STEP, gh * STEP), interpolation=cv2.INTER_LINEAR)
+        my = cv2.resize(p[:, 1].reshape(gh, gw).astype(np.float32), (gw * STEP, gh * STEP), interpolation=cv2.INTER_LINEAR)
+        mx, my = mx[STEP:STEP + Ho, STEP:STEP + Wo], my[STEP:STEP + Ho, STEP:STEP + Wo]
+        if bad.any():                                     # カメラの後ろの向き（写らない所）は黒に
+            mb = cv2.resize(bad.reshape(gh, gw).astype(np.float32), (gw * STEP, gh * STEP), interpolation=cv2.INTER_LINEAR)
+            mb = mb[STEP:STEP + Ho, STEP:STEP + Wo] > 0
+            mx[mb] = -1
+            my[mb] = -1
         wr.stdin.write(cv2.remap(img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT).tobytes())
         n += 1
     wr.stdin.close()

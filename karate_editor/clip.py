@@ -8,7 +8,7 @@
 点数の基準（SCORE_REF・SCORE_SD）は誠和道場の 2026.12.13 の大会のもの。撮り方が違うと、点数の意味が少し変わる。
 解析部（pose.py など）を更新したら、このファイルと colab_tool/ も合わせて更新すること（作業メモ参照）。
 """
-import os, subprocess, types
+import os, subprocess, time, types
 import numpy as np
 from . import pose as P, geometry as G, punch_hifps, stabilize as STB
 from .render import probe
@@ -18,14 +18,17 @@ COLORS = [(230, 60, 60), (60, 110, 230), (40, 170, 70), (220, 150, 20), (160, 70
 
 
 def use_gpu():
-    """GPU があれば、骨格の検出（RTMO・RTMPose）を GPU で行う"""
+    """GPU があれば、骨格の検出（RTMO・RTMPose）を GPU で行う。
+    GPU の部品（CUDA）が合わないと、エラーを出さずに CPU で動くことがあるので、検出モデルが実際に使っている部品で確かめる"""
     try:
-        import onnxruntime as ort
-        if 'CUDAExecutionProvider' in ort.get_available_providers():
+        m = P.model(log=lambda s: None)
+        prov = m.session.get_providers()
+        if P._device == 'cuda' and prov and prov[0] == 'CUDAExecutionProvider':
             punch_hifps.DEVICE = 'cuda'
             return True
     except Exception:
         pass
+    punch_hifps.DEVICE = 'cpu'
     return False
 
 
@@ -405,7 +408,10 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
     stab: 'auto' = カメラが動いていれば（手持ち撮影）、カメラの回転を打ち消した映像に作り直してから解析する。True/False で強制。
     戻り値 dict(text=結果の文章, video=骨格の検出結果の動画, metrics=[人物ごとの指標])"""
     info = load(src)
-    use_gpu()
+    t_start = time.time()
+    log0 = log
+    log = lambda s: log0(f'[{time.time() - t_start:.0f} 秒] {s}')
+    log('骨格の検出: ' + ('GPU' if use_gpu() else 'CPU（GPU が使えません。とても時間がかかります）'))
     cam_txt = set_camera(camera, info['width'], info['height'], hfov)
     P.CAM_HEIGHT = float(cam_h)
     cache = os.path.join(work_dir, 'cache')
