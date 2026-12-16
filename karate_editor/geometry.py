@@ -27,7 +27,8 @@ import numpy as np
 
 GEO_VERSION = 3
 F_PER_W = 1700.0 / 3840.0           # 等立体角射影の f（画像の幅に対する比）
-# 元の映像のレンズ: 'equisolid' = 魚眼（等立体角射影。誠和道場の大会のカメラ）、'rect' = ふつうのレンズ（透視投影。スマホなど）。
+# 元の映像のレンズ: 'equisolid' = 魚眼（等立体角射影。誠和道場の大会のカメラ）、'rect' = ふつうのレンズ（透視投影。スマホなど）、
+# 'cyl' = 円筒図法（手持ちの映像のカメラの回転を打ち消して作り直した映像。stabilize.py）。
 # 動画編集ツールは 'equisolid' のまま。Colab の解析ツール（clip.py）は、使う人が選んだカメラに合わせて SRC_LENS と F_PER_W を変える
 SRC_LENS = 'equisolid'
 LEVEL_TOL = 2.0                     # この角度以内を「垂直」とみなす（度）
@@ -50,6 +51,10 @@ def src_rays(p, W, H):
     p = np.asarray(p, np.float64)
     f = lens_f(W)
     d = p - [W / 2, H / 2]
+    if SRC_LENS == 'cyl':
+        ph, t = d[..., 0] / f, d[..., 1] / f
+        v = np.stack([np.sin(ph), t, np.cos(ph)], -1)
+        return v / np.linalg.norm(v, axis=-1, keepdims=True)
     rd = np.hypot(d[..., 0], d[..., 1])
     th = np.arctan(rd / f) if SRC_LENS == 'rect' else 2 * np.arcsin(np.clip(rd / (2 * f), 0, 1))
     s = np.where(rd > 0, np.sin(th) / np.maximum(rd, 1e-9), 0)
@@ -59,6 +64,10 @@ def src_rays(p, W, H):
 def ray_to_src(v, W, H):
     v = np.asarray(v, np.float64)
     f = lens_f(W)
+    if SRC_LENS == 'cyl':
+        ph = np.arctan2(v[..., 0], v[..., 2])
+        t = v[..., 1] / np.maximum(np.hypot(v[..., 0], v[..., 2]), 1e-12)
+        return np.stack([W / 2 + f * ph, H / 2 + f * t], -1)
     th = np.arccos(np.clip(v[..., 2] / np.maximum(np.linalg.norm(v, axis=-1), 1e-12), -1, 1))
     h = np.hypot(v[..., 0], v[..., 1])
     rd = f * np.tan(np.minimum(th, math.radians(89))) if SRC_LENS == 'rect' else 2 * f * np.sin(th / 2)
@@ -144,6 +153,8 @@ class Geo:
         f = lens_f(W)
         if SRC_LENS == 'rect':
             ih, iv, inp = math.degrees(2 * math.atan(W / 2 / f)), math.degrees(2 * math.atan(H / 2 / f)), 'flat'
+        elif SRC_LENS == 'cyl':
+            ih, iv, inp = math.degrees(W / f), math.degrees(2 * math.atan(H / 2 / f)), 'cylindrical'
         else:
             ih, iv, inp = math.degrees(4 * math.asin(min(1.0, W / (4 * f)))), math.degrees(4 * math.asin(min(1.0, H / (4 * f)))), 'equisolid'
         if not self.lens:
