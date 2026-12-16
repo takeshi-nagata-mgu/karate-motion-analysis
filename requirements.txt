@@ -1,0 +1,7 @@
+rtmlib
+onnxruntime-gpu
+gradio>=6,<7
+numpy
+scipy
+opencv-python-headless
+pillow

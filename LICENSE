@@ -1,0 +1,23 @@
+空手の動作解析（karate-motion-analysis）
+Copyright (c) 2026 誠和道場
+
+このリポジトリのソースコードと文書は、クリエイティブ・コモンズ 表示 - 非営利 4.0 国際
+（CC BY-NC 4.0）ライセンスで提供します。
+  https://creativecommons.org/licenses/by-nc/4.0/deed.ja
+
+  ・表示: 使う・改変する・配布する時は、このリポジトリが元であることを示してください。
+  ・非営利: 営利目的には使えません。
+
+karate_editor/models/videopose3d_coco.npz は、VideoPose3D（Copyright (c) 2018-present,
+Facebook, Inc. / Meta Platforms, Inc.）の学習済みの重みを変換したもので、元のライセンス
+CC BY-NC 4.0（https://github.com/facebookresearch/VideoPose3D/blob/main/LICENSE）に従います。
+
+骨格の検出のモデル（RTMO・RTMPose、OpenMMLab）と rtmlib・Gradio は、それぞれのライセンス
+（Apache-2.0）に従い、このリポジトリには含めず、実行時に取得します。
+
+-----------------------------------------------------------------------------
+Karate motion analysis (karate-motion-analysis)
+Licensed under the Creative Commons Attribution-NonCommercial 4.0 International
+License (CC BY-NC 4.0): https://creativecommons.org/licenses/by-nc/4.0/
+The bundled VideoPose3D weights (karate_editor/models/videopose3d_coco.npz) are
+derived from facebookresearch/VideoPose3D and remain under CC BY-NC 4.0.

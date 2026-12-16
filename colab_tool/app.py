@@ -1,0 +1,198 @@
+"""空手の動作解析ツール（Google Colab 用の画面。Gradio）
+
+左: 入力（① 動画・② 撮影の条件・③ 解析する範囲・④ 形/組手・⑥ 解析開始）
+右: 画面（解析する人をクリックで選ぶ → 解析が終わると、骨格を重ねた動画が再生される。下に解析結果の文章）
+解析の中身は karate_editor/clip.py（動画編集ツールと同じ計算）。解析部を更新したら、このツールも合わせて更新すること。
+"""
+import os, sys, threading, tempfile, time
+import numpy as np
+import gradio as gr
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from karate_editor import clip
+
+PREV_W = 1280
+WORK = os.path.join(tempfile.gettempdir(), 'karate_motion')
+
+
+def _show(st, t):
+    """t 秒のコマに、写っている人の枠と、選んだ人の番号を描く"""
+    info = st['info']
+    t = float(np.clip(t, 0, max(0.0, info['duration'] - 0.1)))
+    img = clip.frame(st['src'], t, info, PREV_W)
+    if img is None:
+        return None, st
+    ppl = clip.people(st['src'], t, info)
+    sc = img.shape[1] / info['width']
+    picked = []
+    for n, (tp, x, y) in enumerate(st['picks']):
+        if abs(tp - t) < 0.05:
+            i = clip.pick_at(ppl, x, y)
+            if i is not None:
+                picked.append(i)
+    st.update(t=t, ppl=ppl, scale=sc)
+    return clip.draw_people(img, ppl, picked, sc), st
+
+
+def _picks_text(st):
+    if not st or not st.get('picks'):
+        return '**⑤ まだ選ばれていません。** 右の画面で、解析する人の**枠の中をクリック**してください（複数可。もう一度クリックすると外れます）。'
+    return '**⑤ 選んだ人:** ' + '、'.join(f'{n + 1} 番（{tp:.1f} 秒の画面で選択）' for n, (tp, _, _) in enumerate(st['picks']))
+
+
+def load_video(up, drive):
+    path = (drive or '').strip() or up
+    if not path:
+        raise gr.Error('動画がありません。「① 動画」に動画ファイルをドラッグするか、クリックして選んでください')
+    if not os.path.exists(path):
+        raise gr.Error(f'動画が見つかりません: {path}　Google ドライブのパスは、Colab の左のフォルダの印から、ファイルの「︙」→「パスをコピー」で写せます')
+    gpu = clip.use_gpu()
+    try:
+        info = clip.load(path)
+    except Exception:
+        raise gr.Error('この動画を読めませんでした。mp4・mov の動画を使ってください')
+    d = float(info['duration'])
+    st = dict(src=path, info=info, picks=[])
+    img, st = _show(st, 0.0)
+    msg = (f'読み込みました: **{os.path.basename(path)}**　{info["width"]}×{info["height"]}・{d:.1f} 秒'
+           + ('' if gpu else '\n\n⚠ GPU が使えません。解析にとても時間がかかります。Colab の「ランタイム」→「ランタイムのタイプを変更」で GPU を選び、最初からやり直してください。'))
+    return (st, gr.update(maximum=d, value=0.0), gr.update(maximum=d, value=d), gr.update(value=img, visible=True),
+            gr.update(value=None, visible=False), msg, _picks_text(st), '')
+
+
+def seek(st, t):
+    if not st:
+        return st, gr.update(), gr.update()
+    img, st = _show(st, t)
+    return st, gr.update(value=img, visible=True), gr.update(visible=False)
+
+
+def click(st, evt: gr.SelectData):
+    if not st or not st.get('ppl'):
+        return st, gr.update(), _picks_text(st)
+    x, y = evt.index[0] / st['scale'], evt.index[1] / st['scale']
+    i = clip.pick_at(st['ppl'], x, y)
+    if i is None:
+        return st, gr.update(), _picks_text(st)
+    b = st['ppl'][i]['box']
+    same = [n for n, (tp, px, py) in enumerate(st['picks']) if abs(tp - st['t']) < 0.05 and clip.pick_at([st['ppl'][i]], px, py) == 0]
+    if same:
+        st['picks'].pop(same[0])                       # もう一度クリックすると外れる
+    else:
+        st['picks'].append((st['t'], (b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
+    img, st = _show(st, st['t'])
+    return st, gr.update(value=img), _picks_text(st)
+
+
+def clear(st):
+    if st:
+        st['picks'] = []
+        img, st = _show(st, st.get('t', 0.0))
+        return st, gr.update(value=img, visible=True), gr.update(value=None, visible=False), _picks_text(st)
+    return st, gr.update(), gr.update(), _picks_text(st)
+
+
+CAM_CHOICES = [(v[0], k) for k, v in clip.CAMERAS.items()]
+
+
+def run(st, t0, t1, kind, camera, hfov, level, cam_h):
+    if not st:
+        raise gr.Error('先に「① 動画」で動画を読み込んでください')
+    if not st['picks']:
+        raise gr.Error('解析する人が選ばれていません。右の画面で、その人の枠の中をクリックしてください')
+    if t1 - t0 < 2:
+        raise gr.Error('解析する範囲を 2 秒以上にしてください（「③ 解析する範囲」）')
+    if hfov and not (20 <= float(hfov) <= 180):
+        raise gr.Error('画角は 20〜180 度で入れてください（分からなければ空のままで大丈夫です）')
+    if not cam_h or not (0.3 <= float(cam_h) <= 5):
+        raise gr.Error('カメラの高さを m（メートル）で入れてください。例: 胸の高さなら 1.2、目の高さなら 1.5')
+    out_rng = [n + 1 for n, (tp, _, _) in enumerate(st['picks']) if not (t0 <= tp <= t1)]
+    if out_rng:
+        raise gr.Error(f'人物 {"・".join(map(str, out_rng))} は解析範囲の外の時刻で選ばれています。範囲の中の画面で選び直してください')
+    k = 'kumite' if kind == '組手' else 'kata'
+    logs, box = [], {}
+    work = os.path.join(WORK, time.strftime('%Y%m%d_%H%M%S'))
+    os.makedirs(work, exist_ok=True)
+
+    def job():
+        try:
+            box['r'] = clip.analyze(st['src'], float(t0), float(t1), k, list(st['picks']), float(cam_h), camera, bool(level),
+                                    work, log=lambda *a: logs.append(' '.join(str(x) for x in a)), hfov=(float(hfov) if hfov else None))
+        except Exception as e:
+            box['e'] = e
+    th = threading.Thread(target=job, daemon=True)
+    th.start()
+    t = time.time()
+    while th.is_alive():
+        time.sleep(1.0)
+        yield gr.update(), gr.update(), (f'解析中です（{time.time() - t:.0f} 秒経過）。このまま待ってください。\n'
+                                         f'目安: GPU で、解析する範囲 1 分につき 2〜5 分。\n\n' + '\n'.join(logs[-6:]))
+    if 'e' in box:
+        raise gr.Error(f'解析できませんでした: {box["e"]}')
+    r = box['r']
+    yield gr.update(visible=False), gr.update(value=r['video'], visible=True), r['text']
+
+
+GUIDE = """
+**はじめての方へ — 使い方（上から順に）**
+
+1. **① 動画**: 解析したい動画を、枠にドラッグするか、枠をクリックして選びます（アップロードに少し時間がかかります）。右に動画の 1 コマが出ます。
+2. **② 撮影の条件**: カメラを置いた**床からの高さ**を m（メートル）で入れます。三脚で胸の高さなら 1.2 くらい、目の高さなら 1.5 くらいです。
+   **カメラの種類**を選びます（スマホのふつうの撮影ならそのまま。0.5 倍の広角で撮った時、アクションカメラで撮った時は選び直します）。
+   この 2 つから、床の上の距離と速さ（m/秒）を求めるので、なるべく正しく入れてください。
+3. **③ 解析する範囲**: 形や組手をしている部分だけになるよう、始めと終わりの秒を決めます（スライダーを動かすか、数字を入れます）。始めを動かすと、右の画面がその時刻のコマに変わります。
+4. **④ 種目**: 形か組手かを選びます。
+5. **⑤ 解析する人**: 右の画面で、**解析する人の枠の中をクリック**します。番号付きの色の枠になれば選べています。何人でも選べます（組手は 2 人とも選ぶと、技の引き度・連続性も測れます）。もう一度クリックすると外れます。
+6. **⑥ 解析開始**を押して待ちます。終わると、右に**骨格を重ねた動画**が流れ、その下に**点数と測った値**が出ます。動画は右上の印から保存できます。
+
+**うまく撮るこつ**: カメラは三脚などで**固定**し、ズーム・向きを変えない／**頭から足先まで**ずっと画面に入る距離（5〜10 m）／明るい場所で、横か斜め前から。
+**点数について**: 0〜100 点の目安です（誠和道場の大会の選手を基準にしています）。撮り方が違うと少しずれるので、**同じ撮り方の動画どうしで比べる**のがおすすめです。
+"""
+
+
+def build():
+    with gr.Blocks(title='空手の動作解析', analytics_enabled=False) as demo:     # 使い方の統計も送らない
+        st = gr.State(None)
+        gr.Markdown('# 空手の動作解析\n骨格の検出で、形・組手の動き（姿勢・腰の上下動・緩急・突の速さ・移動の速さなど）を測ります。左の ①〜④ を設定 → 右の画面で ⑤ 解析する人をクリック → ⑥ 解析開始。')
+        with gr.Accordion('はじめての方へ — 使い方・撮り方のこつ（クリックで開く／閉じる）', open=True):
+            gr.Markdown(GUIDE)
+        with gr.Row():
+            with gr.Column(scale=1, min_width=320):
+                up = gr.Video(label='① 動画（ここにドラッグ、またはクリックして選ぶ）', sources=['upload'], height=180)
+                with gr.Accordion('Google ドライブの動画を使う（大きい動画向け）', open=False):
+                    drive = gr.Textbox(label='動画のパス', placeholder='/content/drive/MyDrive/空手/形.mp4',
+                                       info='ノートブックで Google ドライブをつないだ時に使えます。Colab の左のフォルダの印から、動画の「︙」→「パスをコピー」')
+                    load_b = gr.Button('この動画を読み込む', variant='secondary')
+                info = gr.Markdown('')
+                with gr.Group():
+                    cam_h = gr.Number(value=1.5, label='② カメラの床からの高さ（m）', precision=2,
+                                      info='速さを m/秒 で測るのに使います。胸の高さ 1.2・目の高さ 1.5 くらい')
+                    camera = gr.Radio(CAM_CHOICES, value='normal', label='② カメラの種類',
+                                      info='スマホのふつうの撮影（1 倍）なら上のまま。0.5 倍で撮った時・アクションカメラの時は選び直します')
+                    with gr.Accordion('くわしい設定（ふつうは変えなくて大丈夫）', open=False):
+                        hfov = gr.Number(value=None, label='画角（度）', precision=0,
+                                         info='カメラの画角が分かる時だけ。動画の長い辺の方向の画角。空なら、カメラの種類の目安の値（ふつう 66 度・0.5 倍 100 度）')
+                        level = gr.Checkbox(value=True, label='カメラの傾きを直す（柱などの縦の線と、立っている人から求める。ふつうは ✓ のまま）')
+                t0 = gr.Slider(0, 1, value=0, step=0.1, label='③ 解析する範囲の始め（秒）')
+                t1 = gr.Slider(0, 1, value=1, step=0.1, label='③ 解析する範囲の終わり（秒）')
+                kind = gr.Radio(['形', '組手'], value='形', label='④ 種目')
+                picks = gr.Markdown(_picks_text(None))
+                clear_b = gr.Button('⑤ 人の選択をやり直す')
+                go = gr.Button('⑥ 解析開始', variant='primary', size='lg')
+            with gr.Column(scale=2):
+                view = gr.Image(label='画面（⑤ 解析する人の枠の中をクリックして選ぶ）', interactive=False, height=560)
+                out = gr.Video(label='骨格の検出結果（右上の印から保存できます）', visible=False, autoplay=True, height=560)
+                text = gr.Textbox(label='解析結果', lines=22, max_lines=60)
+        outs = [st, t0, t1, view, out, info, picks, text]
+        load_b.click(lambda d: load_video(None, d), [drive], outs)       # ドライブの動画
+        up.upload(lambda u: load_video(u, ''), [up], outs)               # アップロードした動画
+        t0.release(seek, [st, t0], [st, view, out])
+        t1.release(seek, [st, t1], [st, view, out])
+        view.select(click, [st], [st, view, picks])
+        clear_b.click(clear, [st], [st, view, out, picks])
+        go.click(run, [st, t0, t1, kind, camera, hfov, level, cam_h], [view, out, text])
+    return demo
+
+
+if __name__ == '__main__':
+    build().queue().launch(share='--share' in sys.argv, theme=gr.themes.Soft(), server_port=int(os.environ.get('PORT', 7860)))
