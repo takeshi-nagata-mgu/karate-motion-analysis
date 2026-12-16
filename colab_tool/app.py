@@ -9,7 +9,7 @@ import numpy as np
 import gradio as gr
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from karate_editor import clip
+from karate_editor import clip, punch_hifps
 
 PREV_W = 1280
 WORK = os.path.join(tempfile.gettempdir(), 'karate_motion')
@@ -56,15 +56,54 @@ def load_video(up, drive):
     img, st = _show(st, 0.0)
     msg = (f'読み込みました: **{os.path.basename(path)}**　{info["width"]}×{info["height"]}・{d:.1f} 秒'
            + ('' if gpu else '\n\n⚠ GPU が使えません。解析にとても時間がかかります。Colab の「ランタイム」→「ランタイムのタイプを変更」で GPU を選び、最初からやり直してください。'))
-    return (st, gr.update(maximum=d, value=0.0), gr.update(maximum=d, value=d), gr.update(value=img, visible=True),
+    dt = round(1.0 / punch_hifps._fps(info), 5)
+    return (st, gr.update(maximum=round(d, 2), value=0.0, step=dt), gr.update(maximum=round(d, 2), value=round(d, 2), step=dt), gr.update(value=img, visible=True, label=VIEW_LABEL),
             gr.update(value=None, visible=False), msg, _picks_text(st), '')
 
 
-def seek(st, t):
+VIEW_LABEL = '画面（⑤ 解析する人の枠の中をクリックして選ぶ）'
+
+
+def _frame_dt(st):
+    """1 コマの長さ（秒）"""
+    from karate_editor import punch_hifps
+    return 1.0 / punch_hifps._fps(st['info'])
+
+
+def _snap(st, t):
+    """コマの時刻にそろえる"""
+    dt = _frame_dt(st)
+    return float(np.clip(round(float(t) / dt) * dt, 0, st['info']['duration']))
+
+
+def preview(st, t, which):
+    """スライダーを動かしている間: その時刻のコマだけを素早く出す（人の検出はしない）"""
+    if not st:
+        return st, gr.update(), gr.update()
+    t = float(np.clip(float(t), 0, max(0.0, st['info']['duration'] - 0.05)))
+    img = clip.frame(st['src'], t, st['info'], 960)
+    if img is None:
+        return st, gr.update(), gr.update()
+    st['ppl'] = []                                   # 人の枠が出るまで、クリックでは選ばない
+    return (st, gr.update(value=img, visible=True, label=f'③ 解析する範囲の{which} {t:.2f} 秒のコマ（スライダーを離すと人の枠が出ます）'),
+            gr.update(visible=False))
+
+
+def seek(st, t, which=None):
     if not st:
         return st, gr.update(), gr.update()
     img, st = _show(st, t)
-    return st, gr.update(value=img, visible=True), gr.update(visible=False)
+    lab = VIEW_LABEL if which is None else f'③ {which} {float(t):.2f} 秒のコマ — {VIEW_LABEL}'
+    return st, gr.update(value=img, visible=True, label=lab), gr.update(visible=False)
+
+
+def nudge(st, t, k, which):
+    """1 コマ前・後へ"""
+    if not st:
+        return st, gr.update(), gr.update(), gr.update()
+    t = _snap(st, float(t) + k * _frame_dt(st))
+    st, v, o = seek(st, t, which)
+    return st, gr.update(value=t), v, o
 
 
 def click(st, evt: gr.SelectData):
@@ -140,7 +179,7 @@ GUIDE = """
 2. **② 撮影の条件**: カメラの**床からの高さ**を m（メートル）で入れます。胸の高さなら 1.2 くらい、手持ちで目の高さに構えたなら 1.5 くらいです。
    **カメラの種類**を選びます（スマホのふつうの撮影ならそのまま。0.5 倍の広角で撮った時、アクションカメラで撮った時は選び直します）。
    この 2 つから、床の上の距離と速さ（m/秒）を求めるので、なるべく正しく入れてください。
-3. **③ 解析する範囲**: 形や組手をしている部分だけになるよう、始めと終わりの秒を決めます（スライダーを動かすか、数字を入れます）。始めを動かすと、右の画面がその時刻のコマに変わります。
+3. **③ 解析する範囲**: 形や組手をしている部分だけになるよう、始めと終わりの秒を決めます。スライダーを動かすと、**右の画面がその時刻のコマに変わる**ので、見ながら決められます。「◀ 1 コマ」「1 コマ ▶」で 1 コマずつ動かせます（数字を入れてもかまいません）。
 4. **④ 種目**: 形か組手かを選びます。
 5. **⑤ 解析する人**: 右の画面で、**解析する人の枠の中をクリック**します。番号付きの色の枠になれば選べています。何人でも選べます（組手は 2 人とも選ぶと、技の引き度・連続性も測れます）。もう一度クリックすると外れます。
 6. **⑥ 解析開始**を押して待ちます。終わると、右に**骨格を重ねた動画**が流れ、その下に**点数と測った値**が出ます。動画は右上の印から保存できます。
@@ -175,21 +214,32 @@ def build():
                         hfov = gr.Number(value=None, label='画角（度）', precision=0,
                                          info='カメラの画角が分かる時だけ。動画の長い辺の方向の画角。空なら、カメラの種類の目安の値（ふつう 66 度・0.5 倍 100 度）')
                         level = gr.Checkbox(value=True, label='カメラの傾きを直す（柱などの縦の線と、立っている人から求める。ふつうは ✓ のまま）')
-                t0 = gr.Slider(0, 1, value=0, step=0.1, label='③ 解析する範囲の始め（秒）')
+                t0 = gr.Slider(0, 1, value=0, step=0.1, label='③ 解析する範囲の始め（秒）',
+                               info='動かすと、右の画面がその時刻のコマに変わります。ボタンで 1 コマずつ動かせます')
+                with gr.Row():
+                    t0_m = gr.Button('◀ 1 コマ', size='sm', min_width=60)
+                    t0_p = gr.Button('1 コマ ▶', size='sm', min_width=60)
                 t1 = gr.Slider(0, 1, value=1, step=0.1, label='③ 解析する範囲の終わり（秒）')
+                with gr.Row():
+                    t1_m = gr.Button('◀ 1 コマ', size='sm', min_width=60)
+                    t1_p = gr.Button('1 コマ ▶', size='sm', min_width=60)
                 kind = gr.Radio(['形', '組手'], value='形', label='④ 種目')
                 picks = gr.Markdown(_picks_text(None))
                 clear_b = gr.Button('⑤ 人の選択をやり直す')
                 go = gr.Button('⑥ 解析開始', variant='primary', size='lg')
             with gr.Column(scale=2):
-                view = gr.Image(label='画面（⑤ 解析する人の枠の中をクリックして選ぶ）', interactive=False, height=560)
+                view = gr.Image(label=VIEW_LABEL, interactive=False, height=560)
                 out = gr.Video(label='骨格の検出結果（右上の印から保存できます）', visible=False, autoplay=True, height=560)
                 text = gr.Textbox(label='解析結果', lines=22, max_lines=60)
         outs = [st, t0, t1, view, out, info, picks, text]
         load_b.click(lambda d: load_video(None, d), [drive], outs)       # ドライブの動画
         up.upload(lambda u: load_video(u, ''), [up], outs)               # アップロードした動画
-        t0.release(seek, [st, t0], [st, view, out])
-        t1.release(seek, [st, t1], [st, view, out])
+        for sl, m_, p_, wh in ((t0, t0_m, t0_p, '始め'), (t1, t1_m, t1_p, '終わり')):
+            sl.input(lambda s_, t, wh=wh: preview(s_, t, wh), [st, sl], [st, view, out],
+                     trigger_mode='always_last', show_progress='hidden')               # 動かしている間
+            sl.release(lambda s_, t, wh=wh: seek(s_, t, wh), [st, sl], [st, view, out])  # 離した時（人の枠も出す）
+            m_.click(lambda s_, t, wh=wh: nudge(s_, t, -1, wh), [st, sl], [st, sl, view, out])
+            p_.click(lambda s_, t, wh=wh: nudge(s_, t, 1, wh), [st, sl], [st, sl, view, out])
         view.select(click, [st], [st, view, picks])
         clear_b.click(clear, [st], [st, view, out, picks])
         go.click(run, [st, t0, t1, kind, camera, hfov, level, cam_h], [view, out, text])

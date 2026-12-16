@@ -1,5 +1,5 @@
 rtmlib
-onnxruntime-gpu
+onnxruntime-gpu==1.26.0      # 1.28 から CUDA 13 向けになり、Colab の GPU（CUDA 12）で使えないため 1.26 に固定
 gradio>=6,<7
 numpy
 scipy
