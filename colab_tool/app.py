@@ -134,7 +134,32 @@ def clear(st):
 CAM_CHOICES = [(v[0], k) for k, v in clip.CAMERAS.items()]
 
 
-def run(st, t0, t1, kind, camera, hfov, level, cam_h):
+def parse_heights(txt, n):
+    """「170, 155」→ [1.70, 1.55]（選んだ人の番号の順。分からない人は「-」）。cm でも m でもよい"""
+    import re
+    t = (txt or '').translate(str.maketrans('０１２３４５６７８９．－，、　', '0123456789.-,, '))
+    out = []
+    for x in re.split(r'[,\s]+', t.strip()):
+        if not x:
+            continue
+        x = re.sub(r'(cm|m)$', '', x.lower())
+        if x in ('-', '?', '？'):
+            out.append(None)
+            continue
+        try:
+            v = float(x)
+        except ValueError:
+            raise gr.Error(f'身長「{x}」を数字として読めませんでした。「170, 155」のように、cm で入れてください')
+        v = v / 100 if v > 3 else v
+        if not (0.8 <= v <= 2.3):
+            raise gr.Error(f'身長 {x} は範囲（80〜230 cm）の外です。cm で入れてください')
+        out.append(v)
+    if len(out) > n:
+        raise gr.Error(f'身長が {len(out)} 人分入っていますが、選んだ人は {n} 人です。選んだ人の番号の順に入れてください')
+    return out
+
+
+def run(st, t0, t1, kind, camera, hfov, level, cam_h, hts=''):
     if not st:
         raise gr.Error('先に「① 動画」で動画を読み込んでください')
     if not st['picks']:
@@ -143,8 +168,10 @@ def run(st, t0, t1, kind, camera, hfov, level, cam_h):
         raise gr.Error('解析する範囲を 2 秒以上にしてください（「③ 解析する範囲」）')
     if hfov and not (20 <= float(hfov) <= 180):
         raise gr.Error('画角は 20〜180 度で入れてください（分からなければ空のままで大丈夫です）')
-    if not cam_h or not (0.3 <= float(cam_h) <= 5):
-        raise gr.Error('カメラの高さを m（メートル）で入れてください。例: 胸の高さなら 1.2、目の高さなら 1.5')
+    heights = parse_heights(hts, len(st['picks']))
+    if not any(heights) and (not cam_h or not (0.3 <= float(cam_h) <= 5)):
+        raise gr.Error('カメラの高さを m（メートル）で入れるか、⑤ で選んだ人の身長を入れてください。例: 胸の高さなら 1.2、目の高さなら 1.5')
+    cam_h = float(cam_h) if cam_h and 0.3 <= float(cam_h) <= 5 else 1.5
     out_rng = [n + 1 for n, (tp, _, _) in enumerate(st['picks']) if not (t0 <= tp <= t1)]
     if out_rng:
         raise gr.Error(f'人物 {"・".join(map(str, out_rng))} は解析範囲の外の時刻で選ばれています。範囲の中の画面で選び直してください')
@@ -156,7 +183,7 @@ def run(st, t0, t1, kind, camera, hfov, level, cam_h):
     def job():
         try:
             box['r'] = clip.analyze(st['src'], float(t0), float(t1), k, list(st['picks']), float(cam_h), camera, bool(level),
-                                    work, log=lambda *a: logs.append(' '.join(str(x) for x in a)), hfov=(float(hfov) if hfov else None))
+                                    work, log=lambda *a: logs.append(' '.join(str(x) for x in a)), hfov=(float(hfov) if hfov else None), heights=heights)
         except Exception as e:
             box['e'] = e
     th = threading.Thread(target=job, daemon=True)
@@ -169,7 +196,9 @@ def run(st, t0, t1, kind, camera, hfov, level, cam_h):
     if 'e' in box:
         raise gr.Error(f'解析できませんでした: {box["e"]}')
     r = box['r']
-    yield gr.update(visible=False), gr.update(value=r['video'], visible=True), r['text']
+    yield gr.update(visible=False), gr.update(value=r['video'], visible=True), (r['text'] + '\n\n'
+        + '⏹ 使い終わったら: Colab の「ランタイム」→「ランタイムを接続解除して削除」を押してください。そのままにしておくと、'
+          '計算していなくても無料の GPU の使用時間が減り続けます（骨格の動画は、先に右上の印から保存できます）。')
 
 
 GUIDE = """
@@ -182,6 +211,7 @@ GUIDE = """
 3. **③ 解析する範囲**: 形や組手をしている部分だけになるよう、始めと終わりの秒を決めます。スライダーを動かすと、**右の画面がその時刻のコマに変わる**ので、見ながら決められます。「◀ 1 コマ」「1 コマ ▶」で 1 コマずつ動かせます（数字を入れてもかまいません）。
 4. **④ 種目**: 形か組手かを選びます。
 5. **⑤ 解析する人**: 右の画面で、**解析する人の枠の中をクリック**します。番号付きの色の枠になれば選べています。何人でも選べます（組手は 2 人とも選ぶと、技の引き度・連続性も測れます）。もう一度クリックすると外れます。
+   **身長が分かれば**、「⑤ 選んだ人の身長」に cm で入れてください（例: 170, 155）。カメラの高さはそこから自動で決めるので、② のカメラの高さが分からなくても大丈夫です。
 6. **⑥ 解析開始**を押して待ちます。終わると、右に**骨格を重ねた動画**が流れ、その下に**点数と測った値**が出ます。動画は右上の印から保存できます。
 
 **うまく撮るこつ**: **手持ちでも大丈夫**（揺れや向きの変化は自動で打ち消します。その場に立ったまま・ズームしない）／**頭から足先まで**ずっと画面に入る距離（5〜10 m）／明るい場所で／**選手の横か斜め前から**（カメラに背中を向けて奥へ突く突は見つけられません。形は演武線の横から）。
@@ -194,7 +224,7 @@ GUIDE = """
 def build():
     with gr.Blocks(title='空手の動作解析', analytics_enabled=False) as demo:     # 使い方の統計も送らない
         st = gr.State(None)
-        gr.Markdown('# 空手の動作解析\n骨格の検出で、形・組手の動き（姿勢・腰の上下動・緩急・突の速さ・移動の速さなど）を測ります。左の ①〜④ を設定 → 右の画面で ⑤ 解析する人をクリック → ⑥ 解析開始。\n\n**🔒 動画の取り扱い（安心してお使いください）**: アップロードした動画は、Google Colab の**あなた専用の一時的なコンピュータ**の中だけで処理され、作者やほかの人に送られることはありません。使い終わって「ランタイム」→「ランタイムを接続解除して削除」を押すと（押し忘れても、しばらく使わないと自動で）、そのコンピュータごと動画と結果が削除されます。ただし、画面を開く gradio.live のリンクは、知っている人なら開けてしまうので、**ほかの人に教えないでください**。\n\n作者: 明治学院大学 情報数理学部 教授　永田 毅（ながた たけし）　takeshi.nagata@mi.meijigakuin.ac.jp')
+        gr.Markdown('# 空手の動作解析\n骨格の検出で、形・組手の動き（姿勢・腰の上下動・緩急・突の速さ・移動の速さなど）を測ります。左の ①〜④ を設定 → 右の画面で ⑤ 解析する人をクリック → ⑥ 解析開始。\n\n**🔒 動画の取り扱い（安心してお使いください）**: アップロードした動画は、Google Colab の**あなた専用の一時的なコンピュータ**の中だけで処理され、作者やほかの人に送られることはありません。使い終わって「ランタイム」→「ランタイムを接続解除して削除」を押すと（押し忘れても、しばらく使わないと自動で）、そのコンピュータごと動画と結果が削除されます。ただし、画面を開く gradio.live のリンクは、知っている人なら開けてしまうので、**ほかの人に教えないでください**。\n\n**⏹ 使い終わったら、必ず終了してください**: 解析が終わっても、そのままにしておくと、Colab の無料の GPU の使用時間が減り続けます（計算していなくても、つながっている間は数えられます。使い切ると、しばらく GPU が使えなくなります）。Colab の上のメニューの「ランタイム」→「ランタイムを接続解除して削除」を押してください。動画と結果も一緒に消えます（骨格の動画は、先に右上の印から保存できます）。\n\n作者: 明治学院大学 情報数理学部 教授　永田 毅（ながた たけし）　takeshi.nagata@mi.meijigakuin.ac.jp')
         with gr.Accordion('はじめての方へ — 使い方・撮り方のこつ（クリックで開く／閉じる）', open=True):
             gr.Markdown(GUIDE)
         with gr.Row():
@@ -207,7 +237,7 @@ def build():
                 info = gr.Markdown('')
                 with gr.Group():
                     cam_h = gr.Number(value=1.5, label='② カメラの床からの高さ（m）', precision=2,
-                                      info='速さを m/秒 で測るのに使います。胸の高さ 1.2・目の高さ 1.5 くらい')
+                                      info='速さを m/秒 で測るのに使います。胸の高さ 1.2・目の高さ 1.5 くらい。⑤ で選んだ人の身長を入れた時は、そちらから自動で決めます')
                     camera = gr.Radio(CAM_CHOICES, value='normal', label='② カメラの種類',
                                       info='スマホのふつうの撮影（1 倍）なら上のまま。0.5 倍で撮った時・アクションカメラの時は選び直します')
                     with gr.Accordion('くわしい設定（ふつうは変えなくて大丈夫）', open=False):
@@ -225,6 +255,8 @@ def build():
                     t1_p = gr.Button('1 コマ ▶', size='sm', min_width=60)
                 kind = gr.Radio(['形', '組手'], value='形', label='④ 種目')
                 picks = gr.Markdown(_picks_text(None))
+                hts = gr.Textbox(label='⑤ 選んだ人の身長（cm。分かれば）', placeholder='例: 170, 155（選んだ人の番号の順。分からない人は -）',
+                                 info='入れると、カメラの高さはそこから自動で決めます（手持ちで高さがはっきりしない時に、こちらの方が確かです）。空なら ② のカメラの高さを使います')
                 clear_b = gr.Button('⑤ 人の選択をやり直す')
                 go = gr.Button('⑥ 解析開始', variant='primary', size='lg')
             with gr.Column(scale=2):
@@ -242,7 +274,7 @@ def build():
             p_.click(lambda s_, t, wh=wh: nudge(s_, t, 1, wh), [st, sl], [st, sl, view, out])
         view.select(click, [st], [st, view, picks])
         clear_b.click(clear, [st], [st, view, out, picks])
-        go.click(run, [st, t0, t1, kind, camera, hfov, level, cam_h], [view, out, text])
+        go.click(run, [st, t0, t1, kind, camera, hfov, level, cam_h, hts], [view, out, text])
     return demo
 
 

@@ -373,9 +373,9 @@ def _punch_notes(kind, ms, series):
     return notes
 
 
-def report(kind, ms, geo_txt, cam_h, t0, t1, notes=None):
+def report(kind, ms, geo_txt, cam_h, t0, t1, notes=None, cam_src='', heights=None):
     """解析結果の文章"""
-    L = [f'種目: {"形" if kind == "kata" else "組手"}　解析範囲: {t0:.1f}〜{t1:.1f} 秒　撮影の高さ: {cam_h:.2f} m',
+    L = [f'種目: {"形" if kind == "kata" else "組手"}　解析範囲: {t0:.1f}〜{t1:.1f} 秒　撮影の高さ: {cam_h:.2f} m{cam_src}',
          f'カメラ: {geo_txt}', '']
     for n, m in enumerate(ms):
         L.append(f'■ 人物 {n + 1}')
@@ -383,8 +383,9 @@ def report(kind, ms, geo_txt, cam_h, t0, t1, notes=None):
             L += ['  骨格を十分に検出できなかったため、解析できませんでした。', '']
             continue
         r = m.get('生データ') or {}
+        hn = heights[n] if heights and n < len(heights) else None
         if r.get('推定身長_m'):
-            L.append(f'  推定身長: {r["推定身長_m"]:.2f} m')
+            L.append(f'  推定身長: {r["推定身長_m"]:.2f} m' + (f'（入力した身長 {hn:.2f} m）' if hn else ''))
         for key, raws in KEYS[kind]:
             v = m.get(key)
             L.append(f'  {key}: {"—" if v is None else f"{v} 点"}')
@@ -403,8 +404,10 @@ def report(kind, ms, geo_txt, cam_h, t0, t1, notes=None):
     return '\n'.join(L)
 
 
-def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, work_dir='.', log=print, hfov=None, stab='auto'):
+def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, work_dir='.', log=print, hfov=None, stab='auto', heights=None):
     """picks: [(t 秒, x, y)]（元の動画の画素。その時刻にクリックした人）。
+    heights: 選んだ人の本当の身長（m。picks と同じ順。分からない人は None）。1 人でも入っていれば、カメラの高さはそこから決める
+    （床の上の長さ・速さはすべて「カメラの高さ − 足首の高さ」に比例するので、推定身長が本当の身長に合うように直す）。
     stab: 'auto' = カメラが動いていれば（手持ち撮影）、カメラの回転を打ち消した映像に作り直してから解析する。True/False で強制。
     戻り値 dict(text=結果の文章, video=骨格の検出結果の動画, metrics=[人物ごとの指標])"""
     info = load(src)
@@ -442,6 +445,8 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
     T = len(det['t'])
     tracks = P.merge_tracks(det, P.track(det))
     chosen = []
+    heights = list(heights or [])
+    ch_h = []                                          # chosen と同じ順の本当の身長
     for n, (tp, x, y) in enumerate(picks):
         fi = int(np.clip(round((tp - t0) * P.FPS), 0, T - 1))
         best = None
@@ -464,6 +469,7 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
         if any(tr[0] is f for f, _ in chosen):
             continue
         chosen.append(tr)
+        ch_h.append(heights[n] if n < len(heights) else None)
     if len(chosen) == 2:
         chosen = P._fill_gaps(det, chosen, tracks)
     log('カメラの傾きと、床の上の距離の求め方を決めています...')
@@ -478,6 +484,23 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
     if r is None:
         raise RuntimeError('解析を中止しました')
     _, ms = r
+    cam_src = ''
+    ratios = [h / (m['生データ']['推定身長_m']) for h, m in zip(ch_h, ms)
+              if h and m and (m.get('生データ') or {}).get('推定身長_m')]
+    if any(ch_h):
+        if ratios:
+            k = float(np.mean(ratios))
+            new = (P.CAM_HEIGHT - P.ANKLE_H) * k + P.ANKLE_H
+            log(f'選手の身長から、カメラの高さを {new:.2f} m と決めました（入力 {cam_h:.2f} m の代わり）。指標を計算し直しています...')
+            P.CAM_HEIGHT = new
+            r = P.measure_players(item, info, det, [(tr, np.zeros(2)) for tr in chosen], T, geo, cache, log=log)
+            if r is None:
+                raise RuntimeError('解析を中止しました')
+            _, ms = r
+            cam_h = new
+            cam_src = f'（選手の身長 {len(ratios)} 人分から推定）'
+        else:
+            cam_src = '（身長が入っていましたが、推定身長を測れなかったため、入力したカメラの高さを使いました）'
     log('骨格の検出結果の動画を作っています...')
     video = _overlay(src, info, det, chosen, os.path.join(work_dir, 'skeleton.mp4'), log, t_off=T0 - float(t0))
     series = []
@@ -486,4 +509,4 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
         k = geo.kp(k)
         series.append((k, np.where(np.isfinite(k).all(-1), c, 0)))
     notes = _punch_notes(kind, ms, series)
-    return dict(text=report(kind, ms, geo_txt, cam_h, T0, T1, notes), video=video, metrics=ms)
+    return dict(text=report(kind, ms, geo_txt, cam_h, T0, T1, notes, cam_src, ch_h), video=video, metrics=ms)
