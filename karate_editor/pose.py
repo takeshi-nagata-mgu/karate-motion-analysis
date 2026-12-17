@@ -36,7 +36,7 @@ L_SH, R_SH, L_HIP, R_HIP = 5, 6, 11, 12
 LIMBS = list(range(5, 17))         # 肩・肘・手首・腰・膝・足首
 KP_TH = 0.3
 
-SCORE_VERSION = 22                 # 点数の付け方を変えたら上げる（検出はやり直さない）
+SCORE_VERSION = 23                 # 点数の付け方を変えたら上げる（検出はやり直さない）
 
 # 補正していない映像（床の位置が分からず m で測れない）の時だけ使う、画面の上の緩急度の速さの基準（体幹長/秒）
 SPEED_REF = 4.0
@@ -62,13 +62,20 @@ MOVE_MAX = 4.0                     # 腰の床の上の速さの上限（m/秒�
 KAN_FAST_REF = 1.54                       # 補正していない映像の緩急度の速い時の速さの基準
 KAN_FAST_W = 0.262                        # 緩急の素点の、速く動く時の速さ（m/秒）の重み（コントラスト 7 : 速さ 3 を、道場のばらつきでそろえた値）
 KAN_WIN = 8                               # 緩急: 速い動きの山の後、止まるまでを見る長さ（コマ = 0.8 秒）
+CLOSED_FEET = 0.60                        # 両足をそろえて立つ: 両足の間（3 次元の推定）が脚の長さのこれより小さく、
+CLOSED_KNEE = 160.0                       #   両膝の角度（画面の上）がこれ（度）より伸びている時。腰が必ず高くなるので、腰の高さ・上下動から外す
+                                          #   （2026.12.13 の大会の形の、正解を付けた 2 組のコマで決めた。両足の間 0.55〜0.65・膝 160〜165 度で結果はほぼ同じ）
+CLOSED_MIN = 0.5                          #   これ（秒）以上続いた時だけ（正解を付けたコマでは、そろえて立った区間は 0.8 秒以上か 0.4 秒以下に分かれ、
+                                          #   0.4 秒以下は形の途中で一瞬真っすぐになった瞬間。その腰の浮きは上下動として測る）
+CLOSED_PRE, CLOSED_POST = 1.1, 0.3        #   その前・後（秒）も外す。大会の形でそろえた区間の前後の腰の高さを平均すると、
+                                          #   そろえる 1.1 秒前から腰が上がり始め、そろえ終わって 0.3 秒で下がり終わる
 LOW_Q = 25                                # 腰の低さ: 試合中の腰の高さの、低い方から何パーセントの値（深く構えた時の低さ）
 MOVE_KATA_Q = 0.8                         # 形の移動: 速さの、速い方から 2 割の平均
 PUNCH_MIN = 3                             # 突の速度の点を付けるのに必要な突の数
 TOP_PTS = 87.3                            # 各指標の 1 位の点。1 位の人（形・組手を合わせて、試合の平均）の平均点がちょうど 80 点になる値
 SD_PTS = 10.0                             # 道場のばらつき（選手ごとの平均の標準偏差）1 つ分の点
-SCORE_REF = dict(tilt=3.0025, bob=4.7025, low=1.2623, kan=1.322, punch=6.12, move=1.7467, hiki=0.9083, ren=0.6178)   # 1 位の値（TOP_PTS 点）
-SCORE_SD = dict(tilt=0.6029, bob=0.6445, low=0.0442, kan=0.1099, punch=0.9963, move=0.2086, hiki=0.2047, ren=0.1775)                   # 道場のばらつき
+SCORE_REF = dict(tilt=3.0025, bob=4.7675, low=1.2457, kan=1.322, punch=6.12, move=1.7467, hiki=0.9083, ren=0.6178)   # 1 位の値（TOP_PTS 点）
+SCORE_SD = dict(tilt=0.6029, bob=0.7093, low=0.0413, kan=0.1099, punch=0.9963, move=0.2086, hiki=0.2047, ren=0.1775)                   # 道場のばらつき
 LOWER_BETTER = ('tilt', 'bob', 'low')
 TWIN_GAP = 0.05                           # 突: 左右の手首でこの秒数以内に同時に出た突は 1 本と数える（連続技の右→左は別々に数える）
 # 平均点の重み。形は 5 項目、組手は 突・移動・技の引き度・技の連続性 の 4 項目（組手は垂直性・上下動と腰の低さ・緩急度を付けない）。
@@ -969,6 +976,47 @@ def prepare(k, c, geo=None):
     return dict(Hh=Hh, b3=b3, cands=cands)
 
 
+def closed_stance(k, c, b3=None, pre=None, post=None):
+    """両足をそろえ（八字立ちくらいまで）、膝を伸ばして立っているコマ（閉足立ち・結び立ち・気をつけ・礼など）。(T,) bool。
+    前 CLOSED_PRE 秒・後 CLOSED_POST 秒も含める。膝の角度は画面の上の点で、両足の間は 3 次元の推定（無ければ画面の上）で測る"""
+    pre = CLOSED_PRE if pre is None else pre
+    post = CLOSED_POST if post is None else post
+    nrm = lambda v: np.linalg.norm(v, axis=-1)
+    with np.errstate(all='ignore'):
+        ang = lambda h, kn, f: np.degrees(np.arccos(np.clip(((k[:, h] - k[:, kn]) * (k[:, f] - k[:, kn])).sum(-1)
+                                                            / nrm(k[:, h] - k[:, kn]) / nrm(k[:, f] - k[:, kn]), -1, 1)))
+        straight = (ang(R_HIP, R_KNEE, R_ANK) > CLOSED_KNEE) & (ang(L_HIP, L_KNEE, L_ANK) > CLOSED_KNEE)
+        if b3 is not None:
+            from . import lift3d as L3
+            A = b3['A']
+            leg = np.nanmedian((nrm(A[:, L3.R_HIP] - A[:, L3.R_KNEE]) + nrm(A[:, L3.R_KNEE] - A[:, L3.R_FOOT])
+                                + nrm(A[:, L3.L_HIP] - A[:, L3.L_KNEE]) + nrm(A[:, L3.L_KNEE] - A[:, L3.L_FOOT])) / 2)
+            d = nrm(A[:, L3.R_FOOT] - A[:, L3.L_FOOT]) / leg
+        else:                                  # 3 次元の推定が無い時: 画面の上の足首の間 ÷ 脚の長さ（確かめていない）
+            leg = (nrm(k[:, R_HIP] - k[:, R_KNEE]) + nrm(k[:, R_KNEE] - k[:, R_ANK]) + nrm(k[:, L_HIP] - k[:, L_KNEE]) + nrm(k[:, L_KNEE] - k[:, L_ANK])) / 2
+            d = nrm(k[:, R_ANK] - k[:, L_ANK]) / leg
+        m = straight & (d < CLOSED_FEET)
+    m &= (c[:, [L_HIP, R_HIP, L_KNEE, R_KNEE, L_ANK, R_ANK]] > KP_TH).all(1)
+    mn = int(round(CLOSED_MIN * FPS))
+    i = 0
+    while i < len(m):                                      # 短い区間は捨てる
+        if m[i]:
+            j = i
+            while j < len(m) and m[j]:
+                j += 1
+            if j - i < mn:
+                m[i:j] = False
+            i = j
+        else:
+            i += 1
+    out = m.copy()
+    for s_ in range(1, int(round(pre * FPS)) + 1):        # 前: そろえる直前
+        out[:-s_] |= m[s_:]
+    for s_ in range(1, int(round(post * FPS)) + 1):       # 後: そろえた後
+        out[s_:] |= m[:-s_]
+    return out
+
+
 def metrics_of(k, c, geo=None, pre=None, punch=None, kind='kata'):
     """1 人分の指標。k:(T,17,2) 補正後の画素, c:(T,17), geo: 補正（床の上の位置・m で測るため）。
     pre: prepare() の結果（無ければここで求める）。kind: 'kata'/'kumite'（今は点数の基準に使わない）。punch: 突の瞬間（pre['cands']）ごとの 1 秒 30 コマで測った速さ（m/秒）"""
@@ -984,20 +1032,26 @@ def metrics_of(k, c, geo=None, pre=None, punch=None, kind='kata'):
     tilt = np.degrees(np.arctan2(np.abs(sh[:, 0] - hp[:, 0]), hp[:, 1] - sh[:, 1]))
     tilt_mean = float(np.nanmean(tilt))
     tilt_med = float(np.nanmedian(tilt))     # 点数は中央値で（回る・蹴る瞬間の大きな傾きに引っぱられない。平均より ICC 0.29→0.60）
+    pre = pre or prepare(k, c, geo)
+    # 閉足立ち（両足をそろえて立つ）のコマは、腰が必ず高くなるので、上下動・腰の低さから外す（形だけ）
+    closed = closed_stance(k, c, pre['b3']) if kind != 'kumite' else np.zeros(len(k), bool)
+    if (ok & ~closed).sum() < 20:
+        closed = np.zeros(len(k), bool)
     # 上下動: 腰の高さから 1 秒の移動平均を引いた速い揺れの大きさ（その時々の体幹長比 %）
-    y = _interp(hp[:, 1])
+    y = hp[:, 1].copy()
+    y[closed] = np.nan                     # 閉足立ちの間は前後から線でつなぐ（移動平均に入れない）
+    y = _interp(y)
     hpass = y - _movavg(y, FPS + 1)
-    hpass[~ok] = np.nan
+    hpass[~ok | closed] = np.nan
     Lt = _local_torso(k, c)
     with np.errstate(all='ignore'):
         bob = float(np.sqrt(np.nanmean((hpass / Lt) ** 2)) * 100)
     # 腰の低さ: 腰の中点から両足首の中点までの高さ ÷ 脊柱（体幹）の長さ の中央値（低いほど良い。普通に立つと約 1.7）
-    okl = ok & (c[:, [L_ANK, R_ANK]] > KP_TH).all(1)
+    okl = ok & ~closed & (c[:, [L_ANK, R_ANK]] > KP_TH).all(1)
     with np.errstate(all='ignore'), warnings.catch_warnings():
         warnings.simplefilter('ignore')
         lr = (k[:, [L_ANK, R_ANK], 1].mean(1) - k[:, [L_HIP, R_HIP], 1].mean(1)) / Lt
         low = float(np.nanpercentile(lr[okl], LOW_Q)) if okl.sum() >= 20 else None   # 深く構えた時の低さ（中央値より ICC 0.53→0.70）
-    pre = pre or prepare(k, c, geo)
     b3 = pre['b3']
     # 緩急: 動きの速さの上位 20% と下位 30% の対比。3 次元の速さ（m/秒）。
     # 補正していない映像（m で測れない）では、画面の上の速さ（その時々の体幹長/秒）で以前の式
@@ -1054,6 +1108,7 @@ def metrics_of(k, c, geo=None, pre=None, punch=None, kind='kata'):
             '体幹の傾き_中央値_度': round(tilt_med, 2),
             '上下動_体幹長比_%': round(bob, 2),
             '腰の高さ_脊柱長比': None if low is None else round(low, 3),
+            '閉足立ち_除いた秒': round(float(closed.sum()) / FPS, 1),
             '上下動の少なさ_50点満点': None,
             '腰の低さ_50点満点': None,
             '速さの測り方': '3次元（床の上の移動＋関節の3次元推定）m/秒' if b3 is not None else '画面の上（体幹長/秒）',
