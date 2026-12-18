@@ -69,6 +69,11 @@ CLOSED_MIN = 0.5                          #   これ（秒）以上続いた時�
                                           #   0.4 秒以下は形の途中で一瞬真っすぐになった瞬間。その腰の浮きは上下動として測る）
 CLOSED_PRE, CLOSED_POST = 1.1, 0.3        #   その前・後（秒）も外す。大会の形でそろえた区間の前後の腰の高さを平均すると、
                                           #   そろえる 1.1 秒前から腰が上がり始め、そろえ終わって 0.3 秒で下がり終わる
+JUMP_LIFT = 0.15        # 跳躍: 両方の足首が「床に着いている時の高さ」より、見かけの大きさ L（体幹＋太もも＋すね）のこれ以上上にあり、
+JUMP_HIP = 0.12         #   腰も前後 2 秒の中央値より L のこれ以上上がり（足首だけの条件では、床の高さの見積もりの誤差で 0.23 まで出て、6 本で 30 か所も拾った。
+                        #   本当の跳躍は 足首 0.29〜0.58・腰 0.19〜0.26、誤りは 腰 0.05 以下）、
+JUMP_MIN = 0.15         #   これ（秒）以上続いた時。平安五段など形で決まっている跳躍で、腰の上下動が跳ね上がった（2026.1218 の平安五段の動画 4%→11%）。
+JUMP_PAD = 0.3          #   踏み切り・着地の前後（秒）も外す。片足が床に着いていれば跳躍ではない（蹴り・片足立ちは外さない）
 LOW_Q = 25                                # 腰の低さ: 試合中の腰の高さの、低い方から何パーセントの値（深く構えた時の低さ）
 MOVE_KATA_Q = 0.8                         # 形の移動: 速さの、速い方から 2 割の平均
 PUNCH_MIN = 3                             # 突の速度の点を付けるのに必要な突の数
@@ -976,6 +981,52 @@ def prepare(k, c, geo=None):
     return dict(Hh=Hh, b3=b3, cands=cands)
 
 
+def jumps(k, c, geo=None):
+    """両足が床から離れているコマ（跳躍）。(T,) bool。前後 JUMP_PAD 秒も含める。
+    床に立つ人では 見かけの大きさ L ÷ (足首の行 − 水平線の行) がほぼ一定なので、その中央値から「床に着いている時の足首の行」を求め、
+    両方の足首がそれより L × JUMP_LIFT 以上上にあるコマ。水平線が分からない時（補正なし）は、前後 2 秒の足首の行の中央値を床とする（確かめていない）"""
+    T = len(k)
+    L = _local_height(k, c)
+    oka = (c[:, [L_ANK, R_ANK]] > KP_TH).all(1) & np.isfinite(L)
+    ya = k[:, [L_ANK, R_ANK], 1]
+    m = np.zeros(T, bool)
+    if oka.sum() < 20:
+        return m
+    with np.errstate(all='ignore'), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        if geo is not None and geo.lens and geo.level:
+            yh = geo.H / 2 - geo.dy
+            low = ya.max(1)                                    # 下の足首（床に着いている方）
+            r0 = np.median(L[oka] / (low[oka] - yh))
+            floor = yh + L / r0
+        else:
+            low = np.where(oka, ya.max(1), np.nan)
+            r = 2 * FPS
+            floor = np.array([np.nanmedian(low[max(0, i - r):i + r + 1]) for i in range(T)])
+        lift = (floor[:, None] - ya) / L[:, None]              # 上が正
+        hip = np.where((c[:, [L_HIP, R_HIP]] > KP_TH).all(1), k[:, [L_HIP, R_HIP], 1].mean(1), np.nan)
+        r = 2 * FPS
+        hup = (np.array([np.nanmedian(hip[max(0, i - r):i + r + 1]) for i in range(T)]) - hip) / L
+        m = oka & (lift > JUMP_LIFT).all(1) & (hup > JUMP_HIP)
+    mn = max(1, int(round(JUMP_MIN * FPS)))
+    i = 0
+    while i < T:
+        if m[i]:
+            j = i
+            while j < T and m[j]:
+                j += 1
+            if j - i < mn:
+                m[i:j] = False
+            i = j
+        else:
+            i += 1
+    out = m.copy()
+    for s_ in range(1, int(round(JUMP_PAD * FPS)) + 1):
+        out[:-s_] |= m[s_:]
+        out[s_:] |= m[:-s_]
+    return out
+
+
 def closed_stance(k, c, b3=None, pre=None, post=None):
     """両足をそろえ（八字立ちくらいまで）、膝を伸ばして立っているコマ（閉足立ち・結び立ち・気をつけ・礼など）。(T,) bool。
     前 CLOSED_PRE 秒・後 CLOSED_POST 秒も含める。膝の角度は画面の上の点で、両足の間は 3 次元の推定（無ければ画面の上）で測る"""
@@ -1037,6 +1088,12 @@ def metrics_of(k, c, geo=None, pre=None, punch=None, kind='kata'):
     closed = closed_stance(k, c, pre['b3']) if kind != 'kumite' else np.zeros(len(k), bool)
     if (ok & ~closed).sum() < 20:
         closed = np.zeros(len(k), bool)
+    # 跳躍（両足が床から離れた時間）も、上下動・腰の低さから外す（形で決まっている跳躍。形の名前は使わず、映像から見つける）
+    jump = jumps(k, c, geo)
+    if (ok & ~closed & ~jump).sum() >= 20:
+        closed = closed | jump
+    else:
+        jump = np.zeros(len(k), bool)
     # 上下動: 腰の高さから 1 秒の移動平均を引いた速い揺れの大きさ（その時々の体幹長比 %）
     y = hp[:, 1].copy()
     y[closed] = np.nan                     # 閉足立ちの間は前後から線でつなぐ（移動平均に入れない）
@@ -1108,7 +1165,8 @@ def metrics_of(k, c, geo=None, pre=None, punch=None, kind='kata'):
             '体幹の傾き_中央値_度': round(tilt_med, 2),
             '上下動_体幹長比_%': round(bob, 2),
             '腰の高さ_脊柱長比': None if low is None else round(low, 3),
-            '閉足立ち_除いた秒': round(float(closed.sum()) / FPS, 1),
+            '閉足立ち_除いた秒': round(float((closed & ~jump).sum()) / FPS, 1),
+            '跳躍_除いた秒': round(float(jump.sum()) / FPS, 1),
             '上下動の少なさ_50点満点': None,
             '腰の低さ_50点満点': None,
             '速さの測り方': '3次元（床の上の移動＋関節の3次元推定）m/秒' if b3 is not None else '画面の上（体幹長/秒）',
@@ -1637,7 +1695,7 @@ def measure_players(item, info, det, players, n_eval, g, cache_dir, cancel=lambd
         try:
             r = punch_hifps.measure(item.src, info, g, [
                 dict(t=det['t'][:n_eval], k=series[i][0][:n_eval], c=series[i][1][:n_eval], events=pres[i]['cands'],
-                     D=pres[i]['b3']['D'], A=pres[i]['b3']['A'], size=pres[i]['b3']['size_m'], c2h=_c2h()) for i in meas],
+                     D=pres[i]['b3']['D'], A=pres[i]['b3']['A'], size=pres[i]['b3']['size_m'], c2h=_c2h(), Hh=pres[i]['Hh']) for i in meas],
                 cache_dir, CAM_HEIGHT - ANKLE_H, cancel)
         except Exception as e:
             log(f'  突の 1 秒 30 コマでの測り直しに失敗しました（1 秒 10 コマの値を使います）: {e}')

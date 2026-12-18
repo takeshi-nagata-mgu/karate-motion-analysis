@@ -31,6 +31,7 @@ F_PER_W = 1700.0 / 3840.0           # 等立体角射影の f（画像の幅に�
 # 'cyl' = 円筒図法（手持ちの映像のカメラの回転を打ち消して作り直した映像。stabilize.py）。
 # 動画編集ツールは 'equisolid' のまま。Colab の解析ツール（clip.py）は、使う人が選んだカメラに合わせて SRC_LENS と F_PER_W を変える
 SRC_LENS = 'equisolid'
+CYL_CY = None                       # 'cyl' の時、仰角 0（水平線）の行（画素）。None なら画面の縦の中央（stabilize.render が鉛直に合わせて作った映像は、下向きの分だけずれる）
 LEVEL_TOL = 2.0                     # この角度以内を「垂直」とみなす（度）
 
 
@@ -52,7 +53,7 @@ def src_rays(p, W, H):
     f = lens_f(W)
     d = p - [W / 2, H / 2]
     if SRC_LENS == 'cyl':
-        ph, t = d[..., 0] / f, d[..., 1] / f
+        ph, t = d[..., 0] / f, (p[..., 1] - (H / 2 if CYL_CY is None else CYL_CY)) / f
         v = np.stack([np.sin(ph), t, np.cos(ph)], -1)
         return v / np.linalg.norm(v, axis=-1, keepdims=True)
     rd = np.hypot(d[..., 0], d[..., 1])
@@ -67,7 +68,7 @@ def ray_to_src(v, W, H):
     if SRC_LENS == 'cyl':
         ph = np.arctan2(v[..., 0], v[..., 2])
         t = v[..., 1] / np.maximum(np.hypot(v[..., 0], v[..., 2]), 1e-12)
-        return np.stack([W / 2 + f * ph, H / 2 + f * t], -1)
+        return np.stack([W / 2 + f * ph, (H / 2 if CYL_CY is None else CYL_CY) + f * t], -1)
     th = np.arccos(np.clip(v[..., 2] / np.maximum(np.linalg.norm(v, axis=-1), 1e-12), -1, 1))
     h = np.hypot(v[..., 0], v[..., 1])
     rd = f * np.tan(np.minimum(th, math.radians(89))) if SRC_LENS == 'rect' else 2 * f * np.sin(th / 2)

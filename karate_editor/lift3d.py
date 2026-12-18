@@ -96,8 +96,8 @@ def lift(k, W, H, fps=10, chunk=4000, norm=None):
                     return None
             k[:, j, a] = np.interp(t, t[ok], v[ok])
     # 50fps に補間（モデルが学習した速さ）
-    up = FPS_IN // fps
-    tt = np.arange((T - 1) * up + 1) / up
+    up = FPS_IN / fps                     # 10fps → 5 倍。30fps → 5/3 倍（整数でない時は、出力を元のコマの時刻へ補間して戻す）
+    tt = np.arange(int(round((T - 1) * up)) + 1) / up
     ku = np.empty((len(tt), 17, 2))
     for j in range(17):
         for a in range(2):
@@ -121,4 +121,10 @@ def lift(k, W, H, fps=10, chunk=4000, norm=None):
         e = min(n, s + chunk)
         out.append(_net(xp[:, s:e + 2 * pad]))
     y = np.concatenate(out, 1).T.reshape(n, 17, 3)
-    return y[::up][:T].astype(np.float32)
+    if float(up).is_integer():
+        return y[::int(up)][:T].astype(np.float32)
+    yo = np.empty((T, 17, 3), np.float32)
+    for j in range(17):
+        for a in range(3):
+            yo[:, j, a] = np.interp(t, tt, y[:, j, a])
+    return yo

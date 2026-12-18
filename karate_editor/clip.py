@@ -226,6 +226,69 @@ def _horizon_fit(geo, det, chosen):
     return float(yh)
 
 
+def _horizon_from_size(geo, det, chosen, hs, cam_h):
+    """身長とカメラの高さが分かっている時の、補正後の画面での水平線の y（各コマの中央値）。
+    足首の y − 水平線の y = (カメラの高さ − 足首の高さ) × f / 距離、見かけの体幹と脚の長さ L = 0.78 × 身長 × f / 距離 なので
+    水平線の y = 足首の y − (カメラの高さ − 足首の高さ) × L / (0.78 × 身長)。前後にあまり動かない演武でも、1 コマごとに決まる"""
+    ys = []
+    for tr, h in zip(chosen, hs):
+        if not h:
+            continue
+        k, c = P._series(det, tr)
+        k = geo.kp(k)
+        c = np.where(np.isfinite(k).all(-1), c, 0)
+        L = P._local_height(k, c)
+        ok = (c[:, [P.L_ANK, P.R_ANK]] > P.KP_TH).all(1) & np.isfinite(L)
+        ay = k[ok][:, [P.L_ANK, P.R_ANK], 1].max(1)
+        ys.append(ay - (cam_h - P.ANKLE_H) * L[ok] / (0.78 * h))
+    y = np.concatenate(ys) if ys else np.zeros(0)
+    return float(np.median(y)) if len(y) >= 30 else None
+
+
+PITCH_FIX_MAX = 15.0   # 身長と撮影の高さから上下の向きを直す時の上限（度）。これより大きい時は計算が外れている（2026.1218 の手持ちの動画 B で +60 度）
+
+
+def _pitch_from_size(geo, det, chosen, hs, cam_h, log):
+    """身長とカメラの高さの両方が分かっている時、カメラの上下の向きを選手の写る大きさから決める（手持ちのスマホで、
+    縦の線から求めた向きがずれていた。2026-12-18 の動画 6 本で、身長から逆算した高さが 0.5〜0.7 m になった）"""
+    W, H = geo.W, geo.H
+    stab = getattr(geo, 'level_by', None) == 'stab'       # 柱で作り直した映像: 向きは柱で決めた向きからの直し
+    g = G.Geo(W, H, True, True, geo.pitch, geo.roll, geo.fo, geo.dx, geo.dy)   # geo は書き換えない（直しが 0 の時に、geo の印まで変わっていた）
+    for _ in range(4):
+        yh = _horizon_from_size(g, det, chosen, hs, cam_h)
+        if yh is None:
+            return geo, ''
+        d = float(np.degrees(np.arctan((yh - (H / 2 - g.dy)) / g.fo)))
+        if abs(d) < 0.2:
+            break
+        best = None
+        for sg in (1, -1):
+            pitch = g.pitch + sg * d
+            fo, dx, dy, _ = G.fit_view(geo.allp, W, H, pitch, geo.roll) if len(geo.allp) >= 100 else (g.fo, 0, 0, None)
+            g2 = G.Geo(W, H, True, True, pitch, geo.roll, fo, dx, dy)
+            y2 = _horizon_from_size(g2, det, chosen, hs, cam_h)
+            if y2 is None:
+                continue
+            e = abs(np.degrees(np.arctan((y2 - (H / 2 - g2.dy)) / g2.fo)))
+            if best is None or e < best[0]:
+                best = (e, g2)
+        if best is None:
+            return geo, ''
+        g = best[1]
+    if abs(g.pitch - geo.pitch) > PITCH_FIX_MAX:
+        log(f'身長と撮影の高さから求めた上下の向きの直しが {g.pitch - geo.pitch:+.0f} 度と大きすぎるので、使いませんでした')
+        return geo, ''                                   # 直さない（撮影の高さは身長から決める）
+    g.allp = geo.allp
+    g.level_by = 'size'
+    up = '（上向き。手持ちの撮影ではまれなので、撮影の高さ・身長を確かめてください）' if g.pitch < -1 and not stab else ''
+    if stab:
+        log(f'身長と撮影の高さから、柱で決めた前後の傾きを {g.pitch:+.1f} 度直しました（下向きが +）')
+        g.allp, g.level_by = geo.allp, 'stab+size'
+        return g, f'前後の傾きは、身長と撮影の高さから、柱で決めた向きを {g.pitch:+.1f} 度直しました（下向きが +）。'
+    log(f'身長と撮影の高さから、カメラの上下の向きを {g.pitch:+.1f} 度（下向きが +）に決めました（縦の線からは {geo.pitch:+.1f} 度）{up}')
+    return g, f'身長と撮影の高さから、上下の向きを {g.pitch:+.1f} 度（下向きが +）に決めました（縦の線からは {geo.pitch:+.1f} 度）{up}。'
+
+
 def _refine_pitch(geo, det, chosen, log):
     """柱などの縦の線から求めたカメラの上下の向きを、選手の大きさの変わり方（遠くへ行くと小さく写る）で確かめて直す。
     手持ちのスマホなど、画角が分からない・縦の線が画面の片側に偏っている時に、上下の向きが数度ずれることがある
@@ -257,6 +320,72 @@ def _refine_pitch(geo, det, chosen, log):
     g2.allp = geo.allp
     log(f'選手の大きさの変わり方から、カメラの上下の向きを {g2.pitch - geo.pitch:+.1f} 度直しました')
     return g2, f'選手の大きさの変わり方（遠くへ行くと小さく写る）から、上下の向きを {g2.pitch - geo.pitch:+.1f} 度直しました（{g2.pitch:+.1f} 度）。'
+
+
+DRIFT_WIN = 1.5      # 上下の向きのずれをならす幅（秒）
+DRIFT_MAX = 15.0     # 直す上限（度）
+DRIFT_SMOOTH = 0.6   # 直しをなめらかにする幅（秒。ガウスの σ）
+
+
+def _pitch_drift(det, chosen, f, cy, T, fps, log):
+    """手持ち撮影を作り直した映像で、カメラの上下の向きの追跡のずれ（コマごと）を、選手の足元と写る大きさから求める。
+    水平線が行 cy の時、床に立つ人では 見かけの大きさ L / (足首の行 − 水平線の行) が距離によらず一定（= 身長 / (撮影の高さ − 足首の高さ)）。
+    これが時間で変わるのは、水平線が上下にずれた時（背景の点の追跡で上下の向きがずれる。縦の線は画角が狭いとほとんど平行に写り、
+    上下の向きは決まらない。2026.1218 の手持ちの動画 A で、12・22・35 秒付近に 5〜7 度ずれ、その時間が「別の人」として捨てられた）。
+    全体の中央値の比に合う水平線の行 yh'(t) = 足首の行 − L / 比 を求め、DRIFT_WIN 秒の中央値でならす。
+    戻り値: (T,3,3) 作った映像の光線を回す行列（x 軸の周り）と、ずれの最大（度）。求められない時は (None, 0)"""
+    ts, eps = [], []
+    for tr in chosen:
+        k, c = P._series(det, tr)
+        L = P._local_height(k, c)
+        ok = (c[:, [P.L_ANK, P.R_ANK]] > P.KP_TH).all(1) & np.isfinite(L)
+        ay = k[:, [P.L_ANK, P.R_ANK], 1].max(1)
+        ok &= ay - cy > 0.2 * L
+        if ok.sum() < 20:
+            continue
+        r0 = np.median(L[ok] / (ay[ok] - cy))
+        yh = ay - L / r0                                       # その時の本当の水平線の行
+        e = np.degrees(np.arctan((yh - cy) / f))
+        ts.append(det['t'][ok])
+        eps.append(e[ok])
+    if not ts:
+        return None, 0.0
+    t_all, e_all = np.concatenate(ts), np.concatenate(eps)
+    o = np.argsort(t_all)
+    t_all, e_all = t_all[o], e_all[o]
+    grid = np.arange(T) / fps
+    hw = DRIFT_WIN / 2
+    sm = np.array([np.median(e_all[(t_all >= t - hw) & (t_all <= t + hw)]) if ((t_all >= t - hw) & (t_all <= t + hw)).sum() >= 3
+                   else np.nan for t in grid[::max(1, int(round(fps / 10)))]])
+    tg = grid[::max(1, int(round(fps / 10)))]
+    okg = np.isfinite(sm)
+    if okg.sum() < 2:
+        return None, 0.0
+    a = np.clip(np.interp(grid, tg[okg], sm[okg]), -DRIFT_MAX, DRIFT_MAX)
+    # 中央値は階段状に変わる。その段差は「腰の上下動」（1 秒より速い揺れ）に入る（2026.1218 の手持ちの動画 C で 5.1% → 10.9%）ので、
+    # なめらかにする（ガウス σ = DRIFT_SMOOTH 秒）
+    sg = DRIFT_SMOOTH * fps
+    kx = np.arange(-int(3 * sg), int(3 * sg) + 1)
+    ker = np.exp(-0.5 * (kx / sg) ** 2)
+    ker /= ker.sum()
+    a = np.convolve(np.pad(a, len(kx) // 2, mode='edge'), ker, mode='valid')[:T]
+    a = np.radians(a)
+    R = np.zeros((T, 3, 3))
+    R[:, 0, 0] = 1.0
+    R[:, 1, 1] = R[:, 2, 2] = np.cos(a)
+    R[:, 1, 2], R[:, 2, 1] = -np.sin(a), np.sin(a)
+    return R, float(np.degrees(np.abs(a)).max())
+
+
+def _rot_points(det, R, fps, W, H):
+    """骨格の点（作った映像の画素）を、コマごとの回転 R で回した映像の画素へ"""
+    kp = det['kp'].copy()
+    ti = np.clip(np.round(det['t'] * fps).astype(int), 0, len(R) - 1)
+    for i in range(len(kp)):
+        p = kp[i].reshape(-1, 2)
+        u = G.src_rays(p.astype(np.float64), W, H) @ R[ti[i]].T
+        kp[i] = G.ray_to_src(u, W, H).reshape(kp[i].shape)
+    return dict(det, kp=kp)
 
 
 def _overlay(src, info, det, chosen, out, log, width=1280, t_off=0.0):
@@ -322,7 +451,7 @@ def _overlay(src, info, det, chosen, out, log, width=1280, t_off=0.0):
 
 
 KEYS = {'kata': [('体幹の垂直性', [('体幹の傾き_中央値_度', '体幹の傾き（中央値）', '度')]),
-                 ('上下動の少なさ・腰の低さ', [('上下動_体幹長比_%', '腰の上下動（体幹の長さに対して）', '%'), ('腰の高さ_脊柱長比', '腰の高さ（脊柱の長さに対して）', '倍'), ('閉足立ち_除いた秒', '両足をそろえて立っていたので外した時間', '秒')]),
+                 ('上下動の少なさ・腰の低さ', [('上下動_体幹長比_%', '腰の上下動（体幹の長さに対して）', '%'), ('腰の高さ_脊柱長比', '腰の高さ（脊柱の長さに対して）', '倍'), ('閉足立ち_除いた秒', '両足をそろえて立っていたので外した時間', '秒'), ('跳躍_除いた秒', '跳躍（両足が床から離れた）で外した時間', '秒')]),
                  ('緩急度', [('緩急_素点', '静と動のコントラストの素点', '')]),
                  ('突の速度', [('突の速度_m毎秒', '突の速さ', 'm/秒'), ('突の数', '見つけた突', '本')]),
                  ('移動の速度', [('移動の速度_m毎秒', '移動の速さ', 'm/秒')])],
@@ -404,10 +533,13 @@ def report(kind, ms, geo_txt, cam_h, t0, t1, notes=None, cam_src='', heights=Non
     return '\n'.join(L)
 
 
-def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, work_dir='.', log=print, hfov=None, stab='auto', heights=None):
+def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, work_dir='.', log=print, hfov=None, stab='auto', heights=None,
+            cam_known=False):
     """picks: [(t 秒, x, y)]（元の動画の画素。その時刻にクリックした人）。
     heights: 選んだ人の本当の身長（m。picks と同じ順。分からない人は None）。1 人でも入っていれば、カメラの高さはそこから決める
     （床の上の長さ・速さはすべて「カメラの高さ − 足首の高さ」に比例するので、推定身長が本当の身長に合うように直す）。
+    cam_known: 撮影の高さ cam_h も分かっている（だいたいで良い）。身長と合わせて、カメラの上下の向きを選手の写る大きさから決める
+    （手持ちのスマホでは縦の線から求めた向きがずれることがある。高さは cam_h のまま使う）。
     stab: 'auto' = カメラが動いていれば（手持ち撮影）、カメラの回転を打ち消した映像に作り直してから解析する。True/False で強制。
     戻り値 dict(text=結果の文章, video=骨格の検出結果の動画, metrics=[人物ごとの指標])"""
     info = load(src)
@@ -415,6 +547,7 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
     log0 = log
     log = lambda s: log0(f'[{time.time() - t_start:.0f} 秒] {s}')
     log('骨格の検出: ' + ('GPU' if use_gpu() else 'CPU（GPU が使えません。とても時間がかかります）'))
+    G.CYL_CY = None
     cam_txt = set_camera(camera, info['width'], info['height'], hfov)
     P.CAM_HEIGHT = float(cam_h)
     cache = os.path.join(work_dir, 'cache')
@@ -424,57 +557,129 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
         raise ValueError('解析範囲が短すぎます（2 秒以上にしてください）')
     T0, T1 = float(t0), t1                              # 元の動画の範囲（結果の文章に書く）
     stab_txt = ''
+    st = None
     if stab:
         log('カメラが動いているか（手持ち撮影か）を調べています...')
         est = STB.estimate(src, float(t0), t1, info, log)
         sm = STB.summary(est['M'])
         if stab is True or sm['max'] > STB.MOVE_TH:
-            st = STB.render(src, float(t0), t1, info, est, os.path.join(work_dir, 'stabilized.mp4'), log)
+            vert = STB.vertical(src, float(t0), t1, info, est, log) if level else None
+            if vert:
+                est = dict(est, M=vert['M'])           # 縦の線で直したカメラの向き
+            st = STB.render(src, float(t0), t1, info, est, os.path.join(work_dir, 'stabilized.mp4'), log,
+                            up=vert['g'] if vert else None)
             W0, H0 = info['width'], info['height']
+            src0, info0, lens0 = src, info, (G.SRC_LENS, G.F_PER_W, G.CYL_CY)
             picks = [(tp - T0, *STB.to_stab(st, tp - T0, [[x, y]], W0, H0)[0]) for tp, x, y in picks]
             src = st['path']
             info = load(src)
-            G.SRC_LENS, G.F_PER_W = 'cyl', st['f'] / info['width']
+            G.SRC_LENS, G.F_PER_W, G.CYL_CY = 'cyl', st['f'] / info['width'], st['cy']
             t0, t1 = 0.0, info['duration'] - 0.05
             stab_txt = (f'手持ち撮影: カメラの動き（左右 {sm["yaw"]:.0f} 度・上下 {sm["pitch"]:.0f} 度・傾き {sm["roll"]:.0f} 度）を'
                         '打ち消して、固定したカメラの映像に作り直してから解析しました。')
+            if vert:
+                dn = float(np.degrees(np.arcsin(np.clip(np.einsum('tij,j->ti', est['M'], [0.0, 0.0, 1.0]).mean(0)
+                                                         @ vert['g'] / np.linalg.norm(np.einsum('tij,j->ti', est['M'], [0.0, 0.0, 1.0]).mean(0)), -1, 1))))
+                stab_txt += (f'柱など縦の線（{vert["frames"]} コマ・{vert["n"]} 本のうち {vert["inl"]} 本）から本当の鉛直を求め、'
+                             f'鉛直を軸に作り直しました（柱が垂直に立つ。カメラは平均 {dn:.0f} 度下を向いていました。'
+                             f'背景の点から求めたカメラの向きのずれを、縦の線で直した時間 {vert["fixed"]:.0%}・最大 {vert["maxfix"]:.0f} 度）。')
+            elif level:
+                stab_txt += '縦の線が少なく、本当の鉛直を求められなかったので、カメラの平均の向きで作り直しました（柱が傾いて写ることがあります）。'
         else:
             stab_txt = f'カメラは固定されていました（向きの変化 最大 {sm["max"]:.2f} 度）。'
     log('骨格を検出しています（1 秒 10 コマ）...')
     det = P.detect_range(src, float(t0), t1, (1.0, 0.5, 0.5), info)
     T = len(det['t'])
-    tracks = P.merge_tracks(det, P.track(det))
-    chosen = []
     heights = list(heights or [])
-    ch_h = []                                          # chosen と同じ順の本当の身長
-    for n, (tp, x, y) in enumerate(picks):
-        fi = int(np.clip(round((tp - t0) * P.FPS), 0, T - 1))
-        best = None
-        for pi in range(det['kp'].shape[1]):
-            c = det['sc'][fi, pi]
-            if (c > P.KP_TH).sum() < 5:
-                continue
-            k = det['kp'][fi, pi][c > P.KP_TH]
-            d = np.hypot(*(k.mean(0) - [x, y]))
-            if best is None or d < best[0]:
-                best = (d, pi)
-        tr = None
-        if best:
-            for f, p in tracks:
-                if ((f == fi) & (p == best[1])).any():
-                    tr = (f, p)
+    def _select(det, picks):
+        tracks = P.merge_tracks(det, P.track(det))
+        chosen = []
+        ch_h = []                                          # chosen と同じ順の本当の身長
+        for n, (tp, x, y) in enumerate(picks):
+            f0 = int(np.clip(round((tp - t0) * P.FPS), 0, T - 1))
+            # 選んだ点が、その人の骨格の枠の中（少し広げた枠）にある人を選ぶ。そのコマで本人の骨格が検出されていない時は、
+            # 一番近い別の人を拾わないように、前後 1 秒のコマで探す（2026.1218 の動画で、隣の人を追っていた）
+            best, fi = None, f0
+            for off in sorted(range(-int(P.FPS), int(P.FPS) + 1), key=abs):
+                f_ = f0 + off
+                if not 0 <= f_ < T:
+                    continue
+                for pi in range(det['kp'].shape[1]):
+                    c = det['sc'][f_, pi]
+                    if (c > P.KP_TH).sum() < 5:
+                        continue
+                    k = det['kp'][f_, pi][c > P.KP_TH]
+                    x0, y0 = k.min(0)
+                    x1, y1 = k.max(0)
+                    mg = 0.25 * max(x1 - x0, y1 - y0)
+                    if not (x0 - mg <= x <= x1 + mg and y0 - mg <= y <= y1 + mg):
+                        continue
+                    d = np.hypot(*(k.mean(0) - [x, y]))
+                    if best is None or d < best[0]:
+                        best = (d, pi)
+                if best:
+                    fi = f_
                     break
-        if tr is None:
-            raise ValueError(f'人物 {n + 1} を追跡できませんでした。別の時刻で選び直してください')
-        if any(tr[0] is f for f, _ in chosen):
-            continue
-        chosen.append(tr)
-        ch_h.append(heights[n] if n < len(heights) else None)
-    if len(chosen) == 2:
-        chosen = P._fill_gaps(det, chosen, tracks)
+            tr = None
+            if best:
+                # その点を含む追跡のうち、いちばん長いもの
+                for f, p in tracks:
+                    if ((f == fi) & (p == best[1])).any() and (tr is None or len(f) > len(tr[0])):
+                        tr = (f, p)
+            if tr is None:
+                raise ValueError(f'人物 {n + 1} を追跡できませんでした。別の時刻で選び直してください')
+            if any(tr[0] is f for f, _ in chosen):
+                continue
+            chosen.append(tr)
+            ch_h.append(heights[n] if n < len(heights) else None)
+        if len(chosen) == 2:
+            chosen = P._fill_gaps(det, chosen, tracks)
+        return chosen, ch_h, tracks
+
+    chosen, ch_h, tracks = _select(det, picks)
+    if st is not None and st.get('up') and level:
+        # 上下の向きの追跡のずれを、選手の足元と大きさから直し、映像を作り直す（骨格は検出し直さず、同じ回転で動かす）
+        # 2 回: 直した座標で追跡し直すと、選手の追跡が長くつながり、ずれを求められる時間が増える
+        Rt, mxt = None, 0.0
+        for _ in range(2):
+            R, mx = _pitch_drift(det, chosen, st['f'], st['cy'], len(st['N']), st['fps'], log)
+            if R is None or mx <= 1.0:
+                break
+            det = _rot_points(det, R, st['fps'], info['width'], info['height'])
+            pk = []
+            for tp, x, y in picks:
+                u = G.src_rays(np.array([[x, y]], np.float64), info['width'], info['height']) @ R[min(len(R) - 1, int(round(tp * st['fps'])))].T
+                pk.append((tp, *G.ray_to_src(u, info['width'], info['height'])[0]))
+            picks = pk
+            # 追跡と選手選びも、直した座標でやり直す（直す前の座標では、2 コマ見失っただけで追跡が切れたことがある。2026.1218 の子どもの選手の動画）
+            chosen, ch_h, tracks = _select(det, picks)
+            Rt = R if Rt is None else np.einsum('tij,tjk->tik', R, Rt)
+            mxt = float(np.degrees(np.abs(np.arctan2(Rt[:, 2, 1], Rt[:, 1, 1]))).max())
+        if Rt is not None:
+            log(f'カメラの上下の向きの追跡のずれ（最大 {mxt:.1f} 度）を、選手の足元と写る大きさから直しました。映像を作り直しています...')
+            lens1 = (G.SRC_LENS, G.F_PER_W, G.CYL_CY)
+            G.SRC_LENS, G.F_PER_W, G.CYL_CY = lens0          # 元の映像のレンズで作り直す
+            try:
+                STB.render(src0, float(T0), T1, info0, est, st['path'], log, up=vert['g'], corr=Rt, same=st)
+            finally:
+                G.SRC_LENS, G.F_PER_W, G.CYL_CY = lens1
+            stab_txt += f'上下の向きの追跡のずれ（最大 {mxt:.1f} 度）は、選手の足元と写る大きさから、時間ごとに直しました。'
     log('カメラの傾きと、床の上の距離の求め方を決めています...')
-    geo, geo_txt = _geometry(src, info, float(t0), t1, det, level, log)
-    if level:
+    if st is not None and st.get('up'):
+        # 鉛直に合わせて作り直した映像: 柱は垂直・水平線は行 cy で決まっているので、傾き・上下の向きは求め直さない（補正は何もしない）
+        W_, H_ = info['width'], info['height']
+        geo = G.Geo(W_, H_, True, True, 0.0, 0.0, G.lens_f(W_), 0, int(round(H_ / 2 - st['cy'])))
+        ok_ = det['sc'] > P.KP_TH
+        geo.allp, geo.level_by = det['kp'][ok_].astype(np.float64), 'stab'   # 前後の傾きを直す時、画面に収める範囲（fit_view）に使う
+        geo_txt = '左右の傾きは、手持ち撮影の作り直しで柱に合わせて決定。'
+    else:
+        geo, geo_txt = _geometry(src, info, float(t0), t1, det, level, log)
+    use_size = bool(cam_known and any(ch_h))     # 手持ち撮影（柱で作り直した映像）でも、前後の傾きは身長と撮影の高さで決める（線からは数度しか決まらない）     # 身長と撮影の高さの両方が分かる時は、上下の向きを選手の写る大きさから決める
+    if use_size:
+        geo, fix_txt = _pitch_from_size(geo, det, chosen, ch_h, float(cam_h), log)
+        geo_txt += fix_txt
+        use_size = bool(fix_txt)
+    if level and not use_size and getattr(geo, 'level_by', None) != 'stab':
         geo, fix_txt = _refine_pitch(geo, det, chosen, log)
         geo_txt += fix_txt
     geo_txt = cam_txt + '。' + geo_txt + ('\n' + stab_txt if stab_txt else '')
@@ -487,7 +692,9 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
     cam_src = ''
     ratios = [h / (m['生データ']['推定身長_m']) for h, m in zip(ch_h, ms)
               if h and m and (m.get('生データ') or {}).get('推定身長_m')]
-    if any(ch_h):
+    if use_size:
+        cam_src = '（入力した高さ。上下の向きは身長と撮影の高さから決定）'
+    elif any(ch_h):
         if ratios:
             k = float(np.mean(ratios))
             new = (P.CAM_HEIGHT - P.ANKLE_H) * k + P.ANKLE_H
