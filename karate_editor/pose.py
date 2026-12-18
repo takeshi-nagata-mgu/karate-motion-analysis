@@ -649,7 +649,7 @@ def floor_track(k, c, Hh, geo):
     = 見かけの長さ / D x カメラの高さ（3 次元の推定の大きさを m に直すのに使う）"""
     if geo is None or not (getattr(geo, 'lens', False) and getattr(geo, 'level', False)):
         return None
-    yh = geo.H / 2 - geo.dy
+    yh = geo.horizon()
     cx = geo.W / 2 - geo.dx
     with np.errstate(all='ignore'), warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -995,7 +995,7 @@ def jumps(k, c, geo=None):
     with np.errstate(all='ignore'), warnings.catch_warnings():
         warnings.simplefilter('ignore')
         if geo is not None and geo.lens and geo.level:
-            yh = geo.H / 2 - geo.dy
+            yh = geo.horizon()
             low = ya.max(1)                                    # 下の足首（床に着いている方）
             r0 = np.median(L[oka] / (low[oka] - yh))
             floor = yh + L / r0
@@ -1006,6 +1006,8 @@ def jumps(k, c, geo=None):
         lift = (floor[:, None] - ya) / L[:, None]              # 上が正
         hip = np.where((c[:, [L_HIP, R_HIP]] > KP_TH).all(1), k[:, [L_HIP, R_HIP], 1].mean(1), np.nan)
         r = 2 * FPS
+        # 画面の上の腰の行の、前後 2 秒の中央値からの上がり（床からの高さ（見かけの大きさで割る）で比べる方法も試したが、
+        # 踏み出しを跳躍と取り違えた。2026.1218 の手持ちの動画 C の 15 秒。小さな跳躍（同じ動画の 36.7 秒、足首 0.14〜0.23・腰 0.05）は見つけられない）
         hup = (np.array([np.nanmedian(hip[max(0, i - r):i + r + 1]) for i in range(T)]) - hip) / L
         m = oka & (lift > JUMP_LIFT).all(1) & (hup > JUMP_HIP)
     mn = max(1, int(round(JUMP_MIN * FPS)))
@@ -1652,7 +1654,7 @@ def _same_person(k, c, geo, win=21):
     """追跡が途中で別の人（相手・審判など）に乗り移った区間を除く（そのコマの信頼度を 0 にする）。
     コマごとの推定身長（床の位置から求めた実際の大きさ）の前後 2 秒の中央値が、試合の始め（追跡の最初の 3 割）の
     その人の推定身長から SAME_PERSON_TOL 以上ずれたコマを、別の人とみなす"""
-    yh = geo.H / 2 - geo.dy
+    yh = geo.horizon()
     ok = (c[:, [L_ANK, R_ANK]] > KP_TH).all(1)
     ay = np.where(ok, k[:, [L_ANK, R_ANK], 1].mean(1), np.nan)
     with np.errstate(all='ignore'), warnings.catch_warnings():

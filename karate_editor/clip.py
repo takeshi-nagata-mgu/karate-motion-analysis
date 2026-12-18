@@ -253,6 +253,23 @@ def _pitch_from_size(geo, det, chosen, hs, cam_h, log):
     縦の線から求めた向きがずれていた。2026-12-18 の動画 6 本で、身長から逆算した高さが 0.5〜0.7 m になった）"""
     W, H = geo.W, geo.H
     stab = getattr(geo, 'level_by', None) == 'stab'       # 柱で作り直した映像: 向きは柱で決めた向きからの直し
+    if stab:
+        # 柱で鉛直に合わせて作り直した映像は回さない（回すと画面の端で柱・体幹が傾く。2026.1218 の手持ちの動画 C で、
+        # −9.9 度回して体幹の傾きが 3.8 度 → 5.3 度になった）。水平線の行だけをずらし、床の上の距離を身長と撮影の高さに合わせる
+        yh = _horizon_from_size(geo, det, chosen, hs, cam_h)
+        if yh is None:
+            return geo, ''
+        sh = yh - geo.horizon()
+        d = float(np.degrees(np.arctan(sh / geo.fo)))
+        if abs(d) > PITCH_FIX_MAX:
+            log(f'身長と撮影の高さから求めた上下の向きの直しが {d:+.0f} 度と大きすぎるので、使いませんでした')
+            return geo, ''
+        g = G.Geo(W, H, True, True, geo.pitch, geo.roll, geo.fo, geo.dx, geo.dy)
+        g.hshift = sh
+        g.allp, g.level_by = geo.allp, 'stab+size'
+        # 水平線が下（sh > 0）へずれる = カメラは柱で決めたより上を向いている → 下向きの直しは −d
+        log(f'身長と撮影の高さから、カメラの下向きを {-d:+.1f} 度直しました（下向きが +。映像は回さず、水平線の位置だけずらす。柱は垂直のまま）')
+        return g, f'身長と撮影の高さから、カメラの下向きを {-d:+.1f} 度直しました（下向きが +。映像は回さず、水平線の位置だけずらす。柱は垂直のまま）。'
     g = G.Geo(W, H, True, True, geo.pitch, geo.roll, geo.fo, geo.dx, geo.dy)   # geo は書き換えない（直しが 0 の時に、geo の印まで変わっていた）
     for _ in range(4):
         yh = _horizon_from_size(g, det, chosen, hs, cam_h)

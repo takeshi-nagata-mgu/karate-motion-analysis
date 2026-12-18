@@ -229,7 +229,10 @@ def build():
             gr.Markdown(GUIDE)
         with gr.Row():
             with gr.Column(scale=1, min_width=320):
-                up = gr.Video(label='① 動画（ここにドラッグ、またはクリックして選ぶ）', sources=['upload'], height=180)
+                # gr.Video は種類（MIME）が video/ の物しか受け付けない。Windows の Chrome などでは .MOV の種類が空になり、
+                # 「Invalid file type」で弾かれた（2026.12.18）。拡張子で受け付けるファイル欄にする（大文字・小文字は区別されない）
+                up = gr.File(label='① 動画（ここにドラッグ、またはクリックして選ぶ。mp4・mov など）', file_count='single', type='filepath', height=180,
+                             file_types=['video', '.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.mts', '.m2ts', '.3gp', '.wmv', '.mpg', '.mpeg'])
                 with gr.Accordion('Google ドライブの動画を使う（大きい動画向け）', open=False):
                     drive = gr.Textbox(label='動画のパス', placeholder='/content/drive/MyDrive/空手/形.mp4',
                                        info='ノートブックで Google ドライブをつないだ時に使えます。Colab の左のフォルダの印から、動画の「︙」→「パスをコピー」')

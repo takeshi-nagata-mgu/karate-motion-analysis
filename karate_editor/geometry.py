@@ -97,6 +97,12 @@ class Geo:
         self.fo = float(fo or lens_f(W))
         self.dx, self.dy = (int(dx), int(dy)) if lens else (0, 0)   # 補正後の画面の中心のずらし（画素）
         self.R = _rot(self.pitch, self.roll)
+        self.hshift = 0.0     # 水平線の行だけをずらす量（画素。映像・点は動かさない）。柱に合わせて作り直した手持ち撮影で、
+                              # 身長と撮影の高さから上下の向きを直す時に使う（映像を回すと柱が傾き、体幹の傾きを誤って測った）
+
+    def horizon(self):
+        """補正後の画面での水平線の行"""
+        return self.H / 2 - self.dy + getattr(self, 'hshift', 0.0)
 
     def active(self):
         return self.lens or abs(self.roll) > 1e-6
@@ -105,8 +111,11 @@ class Geo:
         """キャッシュ・解析結果の見分け用（補正しない時は None）"""
         if not self.active():
             return None
-        return [GEO_VERSION, int(self.lens), round(self.pitch, 2), round(self.roll, 2), round(self.fo, 1),
-                self.dx, self.dy]
+        sg = [GEO_VERSION, int(self.lens), round(self.pitch, 2), round(self.roll, 2), round(self.fo, 1),
+              self.dx, self.dy]
+        if getattr(self, 'hshift', 0.0):
+            sg.append(round(self.hshift, 1))
+        return sg
 
     # ---- 座標の変換
     def to_corr(self, p):
