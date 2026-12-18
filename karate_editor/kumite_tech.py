@@ -264,7 +264,7 @@ def features(z):
 
 
 def punch_speeds(z, q, b3, fps10, cam_h):
-    """1 秒 30 コマで見つけた技のうちの突の速さ。戻り値 [(速さ m/秒, 向きの補正の倍率, 試合の始めからの秒)]。
+    """1 秒 30 コマで見つけた技のうちの突の速さ。戻り値 [(速さ m/秒, 向きの補正の倍率, 試合の始めからの秒, 手首の点)]。
     速さ = 突が伸びきるまでの 0.3 秒の間の、拳（手首）の画面の上の速さ（前後のコマの差）の最大 x 足元の 1 画素の実際の長さ
            x 向きの補正（3 次元の推定での腕の向き。punch_hifps と同じ）"""
     from . import punch_hifps as PH
@@ -303,5 +303,5 @@ def punch_speeds(z, q, b3, fps10, cam_h):
         if tw:
             m = tw[0]; used.add(m)
             v, f = (v + out[m][0]) / 2, (f + out[m][1]) / 2
-        res.append((v, f, ti))
+        res.append((v, f, ti, e))
     return res

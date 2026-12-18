@@ -36,7 +36,7 @@ L_SH, R_SH, L_HIP, R_HIP = 5, 6, 11, 12
 LIMBS = list(range(5, 17))         # 肩・肘・手首・腰・膝・足首
 KP_TH = 0.3
 
-SCORE_VERSION = 23                 # 点数の付け方を変えたら上げる（検出はやり直さない）
+SCORE_VERSION = 25                 # 点数の付け方を変えたら上げる（検出はやり直さない）
 
 # 補正していない映像（床の位置が分からず m で測れない）の時だけ使う、画面の上の緩急度の速さの基準（体幹長/秒）
 SPEED_REF = 4.0
@@ -62,7 +62,11 @@ MOVE_MAX = 4.0                     # 腰の床の上の速さの上限（m/秒�
 KAN_FAST_REF = 1.54                       # 補正していない映像の緩急度の速い時の速さの基準
 KAN_FAST_W = 0.262                        # 緩急の素点の、速く動く時の速さ（m/秒）の重み（コントラスト 7 : 速さ 3 を、道場のばらつきでそろえた値）
 KAN_WIN = 8                               # 緩急: 速い動きの山の後、止まるまでを見る長さ（コマ = 0.8 秒）
-CLOSED_FEET = 0.60                        # 両足をそろえて立つ: 両足の間（3 次元の推定）が脚の長さのこれより小さく、
+STILL_TH = 0.35                           # 止まって立つ: 体の 12 点の速い方 1 割の速さ（体幹の長さ/秒。前後 0.2 秒の中央値）がこれ未満
+                                          #   （大会の形: 止まって立つ時 0.1〜0.2、形の途中 0.5〜4。2026-12-18）
+EDGE_GAP = 3                              # 演武の前・後の立っている間の、これ（コマ・10 コマ/秒）以内の乱れは続きとみなす
+EDGE_MAX = 0.25                           # 演武の前・後として外すのは、最初・最後のこの割合の中で止まって構えた所から
+CLOSED_FEET = 0.85                        # 両足をそろえて〜肩幅に開いて立つ（用意・直れの構えも。ユーザーの指示 2026-12-18。以前は 0.6）: 両足の間（3 次元の推定）が脚の長さのこれより小さく、
 CLOSED_KNEE = 160.0                       #   両膝の角度（画面の上）がこれ（度）より伸びている時。腰が必ず高くなるので、腰の高さ・上下動から外す
                                           #   （2026.12.13 の大会の形の、正解を付けた 2 組のコマで決めた。両足の間 0.55〜0.65・膝 160〜165 度で結果はほぼ同じ）
 CLOSED_MIN = 0.5                          #   これ（秒）以上続いた時だけ（正解を付けたコマでは、そろえて立った区間は 0.8 秒以上か 0.4 秒以下に分かれ、
@@ -77,16 +81,17 @@ JUMP_PAD = 0.3          #   踏み切り・着地の前後（秒）も外す。�
 LOW_Q = 25                                # 腰の低さ: 試合中の腰の高さの、低い方から何パーセントの値（深く構えた時の低さ）
 MOVE_KATA_Q = 0.8                         # 形の移動: 速さの、速い方から 2 割の平均
 PUNCH_MIN = 3                             # 突の速度の点を付けるのに必要な突の数
-TOP_PTS = 87.3                            # 各指標の 1 位の点。1 位の人（形・組手を合わせて、試合の平均）の平均点がちょうど 80 点になる値
+PTS_KNEE = 85.0                           # これより上の点は、100 点に近づくほど上がりにくくする（pts）
+TOP_PTS = 94.5                            # 各指標の 1 位の点。1 位の人（形・組手を合わせて、試合の平均）の平均点がちょうど 80 点になる値
 SD_PTS = 10.0                             # 道場のばらつき（選手ごとの平均の標準偏差）1 つ分の点
-SCORE_REF = dict(tilt=3.0025, bob=4.7675, low=1.2457, kan=1.322, punch=6.12, move=1.7467, hiki=0.9083, ren=0.6178)   # 1 位の値（TOP_PTS 点）
-SCORE_SD = dict(tilt=0.6029, bob=0.7093, low=0.0413, kan=0.1099, punch=0.9963, move=0.2086, hiki=0.2047, ren=0.1775)                   # 道場のばらつき
-LOWER_BETTER = ('tilt', 'bob', 'low')
+SCORE_REF = dict(tilt=3.0025, bob=4.76, low=1.248, kan=1.322, punch=6.12, move=1.7467, hiki=0.9083, ren=0.6178, back=0.391, turn=177.75)   # 1 位の値（TOP_PTS 点）
+SCORE_SD = dict(tilt=0.6029, bob=0.6877, low=0.0389, kan=0.1099, punch=0.9732, move=0.2086, hiki=0.2047, ren=0.1775, back=0.0413, turn=19.0415)                   # 道場のばらつき
+LOWER_BETTER = ('tilt', 'bob', 'low', 'back')
 TWIN_GAP = 0.05                           # 突: 左右の手首でこの秒数以内に同時に出た突は 1 本と数える（連続技の右→左は別々に数える）
 # 平均点の重み。形は 5 項目、組手は 突・移動・技の引き度・技の連続性 の 4 項目（組手は垂直性・上下動と腰の低さ・緩急度を付けない）。
 # 重みは 2026.12.13 の大会の順位の上位（形・組手それぞれ）と最もよく合うもの。どの項目も 0.1 以上（0 にしない。ユーザーの指示）。組手は技の引き度をできるだけ重く（2026-12-16）
-KATA_W = {'体幹の垂直性': 0.1, '上下動の少なさ・腰の低さ': 0.1, '緩急度': 0.35, '突の速度': 0.3, '移動の速度': 0.15}
-KUMITE_W = {'突の速度': 0.15, '移動の速度': 0.55, '技の引き度': 0.2, '技の連続性': 0.1}
+KATA_W = {'体幹の垂直性': 0.1, '上下動の少なさ・腰の低さ': 0.1, '緩急度': 0.2, '突の速度': 0.35, '移動の速度': 0.1, '方向転換の速さ': 0.15}   # 2026-12-19 85 点より上を上がりにくくした後に探し直した（1 位の点を 93.8〜94.6 のどれにしても大会の 1・2 位が一致する組み合わせ。ユーザーの指示）
+KUMITE_W = {'突の速度': 0.15, '移動の速度': 0.5, '技の引き度': 0.1, '技の連続性': 0.1, '下がり度': 0.15}   # 2026-12-19 同上（大会の 1 位が一致し、上位 5 人のうち 3 人・ずれ 10。前の D は 2 人・ずれ 14 になった）
 
 
 def total_of(sc, kind):
@@ -583,7 +588,7 @@ def _movavg(x, n):
 L_EL, R_EL, L_WR, R_WR = 7, 8, 9, 10
 PUNCH_TOP = 3                      # 突の速度: 速い方から何本の平均をとるか（5 本では、見つかった突が少ない人ほど遅い突まで平均に入って不利。2026-12-16）
 PUNCH_SIDE_MAX = 1.25              # 突の速度: 向きの補正の倍率がこれ以下（腕が画面に対してほぼ横に伸びた）の突だけで測る。足りない時は全部の突で
-PUNCH = dict(straight=0.85, level=30, reach=0.2, advance=0.08)
+PUNCH = dict(straight=0.85, level=30, reach=0.2, advance=0.08, settle=0.03)   # settle: 伸びきった後のゆっくりした伸び（見かけの身長の割合）
 
 
 def punch_events(k, c, Hh, prm=None, with_t=False):
@@ -614,8 +619,9 @@ def punch_events(k, c, Hh, prm=None, with_t=False):
                 continue
             if not (ok[t - 2] and r[t] - r[t - 2] >= q['advance']):
                 continue
-            # 伸びきる瞬間（次のコマの方がさらに伸びるなら、そちらを使う）
-            if t + 1 < T and hit[t + 1] and r[t + 1] > r[t]:
+            # 伸びきる瞬間（次のコマの方がさらに大きく伸びるなら、そちらを使う。伸びきった後にゆっくり少し伸びるのは使わない:
+            # 以前は少しでも伸びると次のコマへずらし、0.2 秒前からの伸びが足りなくなって突を見落としていた。2026-12-19）
+            if t + 1 < T and hit[t + 1] and r[t + 1] > r[t] + q['settle']:
                 continue
             sp = np.nanmax(v[t - 1:t + 1])
             if np.isfinite(sp):
@@ -710,6 +716,57 @@ def move_speed(k, c, Hh, geo=None, kind='kata'):
     if not peaks:
         return None, 0
     return float(np.mean(peaks[:MOVE_TOP])), len(peaks)
+
+
+def kumite_dirs(me, opp, geo):
+    """組手の前後の動き。me / opp: (k, c, Hh)（自分と相手）。前 = 相手に近づく向き（床の上で、その時の相手の方向）。
+    戻り値 dict(fwd: 前への移動の速さ（m/秒。move_speed と同じく、止まった状態からの動き始めごとの 1 秒の間の最高の
+    「相手の方向の速さ」の、速い方から MOVE_TOP 回の平均）, back: 後ろへの同じ速さ, n_fwd, n_back,
+    ratio: 下がり度（相手の方向の動きのうち、後ろへ動いた距離の割合。0〜1。MOVE_REST m/秒 以上で動いたコマだけ）,
+    v: 各コマの相手の方向の速さ（m/秒。前が +。動画の表示・グラフ用）)。床の位置が分からない時は None"""
+    a, b = floor_track(*me, geo), floor_track(*opp, geo)
+    if a is None or b is None:
+        return None
+    X, Z = _movavg(a['X'], 3), _movavg(a['Z'], 3)
+    oX, oZ = _movavg(_interp(np.where(b['ok'], b['X'], np.nan)), 5), _movavg(_interp(np.where(b['ok'], b['Z'], np.nan)), 5)
+    with np.errstate(all='ignore'):
+        ux, uz = oX - X, oZ - Z
+        n = np.hypot(ux, uz)
+        ux, uz = ux / n, uz / n
+        dx, dz = np.diff(X) * FPS, np.diff(Z) * FPS
+        sp = np.hypot(dx, dz)
+        al = dx * ux[:-1] + dz * uz[:-1]                    # 相手の方向の速さ（前が +）
+    good = (a['ok'][1:] & a['ok'][:-1]) & np.isfinite(al) & np.isfinite(sp) & (n[:-1] > 0.3)
+    good &= ~(np.convolve((sp > MOVE_MAX) & good, np.ones(5), 'same') > 0)
+    if good.sum() < 20:
+        return None
+    al = np.where(good, al, np.nan)
+    sp = np.where(good, sp, np.nan)
+    mv = good & (sp >= MOVE_REST)
+    tot = np.abs(al[mv]).sum()
+    ratio = float(np.clip(-al[mv], 0, None).sum() / tot) if tot > 0 else None
+    win, rest_n = int(round(FPS)), int(round(0.2 * FPS))
+    fw, bk, still, i = [], [], 0, 0
+    while i < len(sp):
+        if not np.isfinite(sp[i]):
+            still, i = 0, i + 1
+        elif sp[i] < MOVE_REST:
+            still, i = still + 1, i + 1
+        elif still >= rest_n:
+            j = i
+            while j < len(sp) and np.isfinite(sp[j]) and sp[j] >= MOVE_REST:
+                j += 1
+            if j - i <= MOVE_RUN * FPS:
+                seg = al[i:i + win]
+                net = np.nansum(al[i:j])
+                (fw if net > 0 else bk).append(float(np.nanmax(seg) if net > 0 else -np.nanmin(seg)))
+            i, still = j, 0
+        else:
+            still, i = 0, i + 1
+    fw = sorted((x for x in fw if x >= MOVE_MIN), reverse=True)
+    bk = sorted((x for x in bk if x >= MOVE_MIN), reverse=True)
+    return dict(fwd=float(np.mean(fw[:MOVE_TOP])) if fw else None, back=float(np.mean(bk[:MOVE_TOP])) if bk else None,
+                n_fwd=len(fw), n_back=len(bk), ratio=ratio, v=np.r_[np.nan, al])
 
 
 # ---------------------------------------------------------------- 3 次元（緩急度・突の速度）
@@ -871,8 +928,14 @@ def pts(key, v, half=False):
     if v is None:
         return None
     sg = -1 if key in LOWER_BETTER else 1
-    top, k = (TOP_PTS / 2, SD_PTS / 2) if half else (TOP_PTS, SD_PTS)
-    return float(np.clip(top + k * sg * (v - SCORE_REF[key]) / SCORE_SD[key], 0, 50 if half else 100))
+    x = TOP_PTS + SD_PTS * sg * (v - SCORE_REF[key]) / SCORE_SD[key]
+    if x > PTS_KNEE:
+        # PTS_KNEE 点より上は、100 点に近づくほど上がりにくくする（道場の 1 位を少し超えただけで 100 点にならないように。
+        # PTS_KNEE で傾きが続き、100 点には届かない。ユーザーの指示 2026-12-19「100 点は良すぎ。せめて 95 点くらいに」）
+        r = 100 - PTS_KNEE
+        x = PTS_KNEE + r * (1 - np.exp(-(x - PTS_KNEE) / r))
+    x = float(np.clip(x, 0, 100))
+    return x / 2 if half else x
 
 
 def rescore(m, kind):
@@ -891,6 +954,13 @@ def rescore(m, kind):
     if not kata:
         m['技の引き度'] = rnd(pts('hiki', r.get('技の引き度_すばやく引いた技の割合')))
         m['技の連続性'] = rnd(pts('ren', r.get('技の連続性_連続した技の割合')))
+        # 組手の移動の速度は、前・後ろを合わせた全体の速さ。下がるのは良くないので、下がり度（後ろへ動いた割合）を別の項目にする
+        # （前への速さだけで点を付けると、大会の上位 5 人のうち 2 人しか合わず、全体の速さ＋下がり度は 4 人。ユーザーの選択 2026-12-19）
+        if '移動の速度_全体_m毎秒' in r:
+            m['移動の速度'] = rnd(pts('move', r.get('移動の速度_全体_m毎秒')))
+        m['下がり度'] = rnd(pts('back', r.get('下がり度_後ろへ動いた割合')))
+    else:
+        m['方向転換の速さ'] = rnd(pts('turn', r.get('方向転換の速さ_度毎秒')))
     r['上下動の少なさ_50点満点'] = None if bp is None else round(bp, 1)
     r['腰の低さ_50点満点'] = None if lp is None else round(lp, 1)
     w = KUMITE_W if not kata else KATA_W
@@ -959,6 +1029,64 @@ def punch_candidates(k, c, Hh, b3):
         last[wr] = t
         out.append((t, wr))
     return out
+
+
+TURN_ANG = 70.0          # 方向転換: 体（腰と肩の左右の向きの平均。3 次元の推定）の向きが 1 秒でこれ（度）以上変わった所
+TURN_JUMP = 60.0         #   1 コマ（0.1 秒）でこれ以上向きが跳ぶ転換は使わない（推定の誤り）
+TURN_MIN = 3             #   点を付けるのに必要な転換の数
+
+
+def turn_speed(b3):
+    """turn_events の速さの中央値と、転換の数（転換が TURN_MIN 回より少ない時は None）"""
+    ev = turn_events(b3)
+    if len(ev) < TURN_MIN:
+        return None, len(ev)
+    return float(np.median([e[2] for e in ev])), len(ev)
+
+
+def turn_events(b3):
+    """方向転換ごとの (回し始めのコマ, 回し終わりのコマ（1 割・9 割に達したコマ。小数）, 速さ 度/秒, 回した角度 度)。方向転換の速さ（度/秒）: 転換ごとに、回した角度の 1 割〜9 割にかかった時間での平均の速さ。その中央値と、転換の数。
+    大会の形で、同じ選手の試合どうしのそろい方 ICC 0.44、大会の順位との順位相関 0.62（2026-12-19）"""
+    if b3 is None:
+        return []
+    from . import lift3d as L3
+    A = b3['rel']
+    with np.errstate(all='ignore'):
+        sv = A[:, L3.L_SH] - A[:, L3.R_SH]
+        hv = A[:, L3.L_HIP] - A[:, L3.R_HIP]
+        v = sv / np.linalg.norm(sv, axis=1, keepdims=True) + hv / np.linalg.norm(hv, axis=1, keepdims=True)
+        ang = np.arctan2(v[:, 2], v[:, 0])
+    ok = np.isfinite(ang)
+    if ok.sum() < 20:
+        return []
+    ang = np.interp(np.arange(len(ang)), np.flatnonzero(ok), ang[ok])
+    yaw = np.degrees(np.unwrap(ang))
+    w = FPS
+    ch = np.array([yaw[min(len(yaw) - 1, i + w)] - yaw[i] for i in range(len(yaw))])
+    i, ev = 0, []
+    while i < len(ch):
+        if abs(ch[i]) < TURN_ANG:
+            i += 1
+            continue
+        j = i
+        while j < len(ch) and abs(ch[j]) >= TURN_ANG:
+            j += 1
+        seg = yaw[i:min(len(yaw), j + w)]
+        tot = seg[-1] - seg[0]
+        if len(seg) > 2 and np.abs(np.diff(seg)).max() <= TURN_JUMP and abs(tot) > 1:
+            r = (seg - seg[0]) / tot
+            # 1 割・9 割に達した時刻は、前後のコマの間を直線でつないで細かく求める（10 コマ/秒の 0.1 秒刻みのままでは、
+            # 0.5 秒ほどで回る速い転換で 1 割近くずれる。2026-12-19）
+            def cross(q):
+                n_ = int(np.argmax(r >= q))
+                if n_ == 0 or r[n_] <= r[n_ - 1]:
+                    return float(n_)
+                return n_ - 1 + float((q - r[n_ - 1]) / (r[n_] - r[n_ - 1]))
+            f1, f2 = cross(0.1), cross(0.9)
+            if f2 > f1:
+                ev.append((i + f1, i + f2, 0.8 * abs(tot) / ((f2 - f1) / FPS), abs(float(tot))))
+        i = j + w
+    return ev
 
 
 def punch_speeds_lo(b3, c, cands):
@@ -1049,6 +1177,19 @@ def closed_stance(k, c, b3=None, pre=None, post=None):
             leg = (nrm(k[:, R_HIP] - k[:, R_KNEE]) + nrm(k[:, R_KNEE] - k[:, R_ANK]) + nrm(k[:, L_HIP] - k[:, L_KNEE]) + nrm(k[:, L_KNEE] - k[:, L_ANK])) / 2
             d = nrm(k[:, R_ANK] - k[:, L_ANK]) / leg
         m = straight & (d < CLOSED_FEET)
+        up = m & (c[:, [L_HIP, R_HIP, L_KNEE, R_KNEE, L_ANK, R_ANK]] > KP_TH).all(1)   # 膝を伸ばし、足を肩幅以内にして立っている（動いていても）
+        # 体全体が止まっている（手・上半身も）。方向を変える時に一瞬足が交差したり、そろったりするのは外さない（ユーザーの指示 2026-12-18）。
+        # 12 点（肩・肘・手首・腰・膝・足首）のうち速い方から 1 割の点の速さ（その時の体幹の長さ/秒）の、前後 0.2 秒の中央値
+        Lt = _local_torso(k, c)
+        okj = c[:, LIMBS] > KP_TH
+        v = nrm(np.diff(k[:, LIMBS], axis=0)) * FPS / Lt[1:, None]
+        v = np.where(okj[1:] & okj[:-1], v, np.nan)
+        fast = np.full(len(k), np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            fast[1:] = np.nanpercentile(v, 90, axis=1)
+            sm = np.array([np.nanmedian(fast[max(0, i - 2):i + 3]) for i in range(len(k))])
+        m &= sm < STILL_TH
     m &= (c[:, [L_HIP, R_HIP, L_KNEE, R_KNEE, L_ANK, R_ANK]] > KP_TH).all(1)
     mn = int(round(CLOSED_MIN * FPS))
     i = 0
@@ -1063,6 +1204,40 @@ def closed_stance(k, c, b3=None, pre=None, post=None):
         else:
             i += 1
     out = m.copy()
+    # 演武の前と後: 最初に止まって構えた区間（用意）の終わりまで、最後に止まって構えた区間（直れ）の始めから後ろは、
+    # 礼・手を下ろすなど動いていても、まだ（もう）演武ではないので、すべて外す（ユーザーの指示 2026-12-18）
+    T = len(m)
+    idx = np.flatnonzero(m)
+    if len(idx):
+        lim = int(round(EDGE_MAX * T))
+        if idx[0] < lim:
+            j = idx[0]
+            while j < T and m[j]:
+                j += 1
+            out[:j] = True
+        if idx[-1] >= T - lim:
+            i = idx[-1]
+            while i > 0 and m[i - 1]:
+                i -= 1
+            out[i:] = True
+    # 区間の始めから立っている間と、最後に立ってから区間の終わりまで（直れ・礼で手や上体が動いていても）。0.3 秒以内の乱れは続きとみなす
+    gap = EDGE_GAP
+    def run_from(seq):
+        n, miss = 0, 0
+        for x in seq:
+            if x:
+                n += miss + 1; miss = 0
+            else:
+                miss += 1
+                if miss > gap:
+                    break
+        return n
+    nh = run_from(up)
+    if nh >= FPS:
+        out[:nh] = True
+    nt = run_from(up[::-1])
+    if nt >= FPS:
+        out[T - nt:] = True
     for s_ in range(1, int(round(pre * FPS)) + 1):        # 前: そろえる直前
         out[:-s_] |= m[s_:]
     for s_ in range(1, int(round(post * FPS)) + 1):       # 後: そろえた後
@@ -1142,7 +1317,7 @@ def metrics_of(k, c, geo=None, pre=None, punch=None, kind='kata'):
     pairs = []                             # [(速さ m/秒, 向きの補正の倍率)]
     if b3 is not None and (pre['cands'] or punch):
         if punch is not None:
-            pairs = [x if isinstance(x, tuple) else (x, 1.0) for x in punch]
+            pairs = [tuple(x[:2]) if isinstance(x, tuple) else (x, 1.0) for x in punch]
             punch_how = '1秒30コマ'
         else:
             pairs = [(x, 1.0) for x in punch_speeds_lo(b3, c, pre['cands'])]
@@ -1156,6 +1331,7 @@ def metrics_of(k, c, geo=None, pre=None, punch=None, kind='kata'):
     move, n_move = move_speed(k, c, pre['Hh'], geo, kind)
     size_m = b3['size_m'] if b3 is not None else None
     sc = {k_: None for k_ in ('体幹の垂直性', '上下動の少なさ・腰の低さ', '緩急度', '突の速度', '移動の速度')}
+    turn_v, turn_n = turn_speed(pre['b3']) if kind != 'kumite' else (None, 0)
     if kind != 'kumite' and b3 is None and kan_sc is not None:   # 補正していない映像: 以前の式の緩急度（0〜100 点）
         sc['緩急度'] = int(round(np.clip(kan_sc, 0, 100)))
     m = {
@@ -1187,6 +1363,8 @@ def metrics_of(k, c, geo=None, pre=None, punch=None, kind='kata'):
             '移動の速度_m毎秒': None if move is None else round(move, 2),
             '移動の測り方': '動き始めから1秒の最高の速さ（速い方から5回の平均。止まるまで1.5秒を超える走り込みは除く）' if kind == 'kumite' else '速い方から2割の平均',
             '移動の動き始めの数': n_move,
+            '方向転換の速さ_度毎秒': None if kind == 'kumite' or turn_v is None else round(turn_v, 1),
+            '方向転換の数': None if kind == 'kumite' else turn_n,
             '体幹と脚の長さ_m': None if size_m is None else round(size_m, 3),
             '推定身長_m': None if size_m is None else round(size_m / 0.78, 2),
             '解析フレーム数': int(ok.sum()),
@@ -1675,13 +1853,44 @@ def _same_person(k, c, geo, win=21):
     return c
 
 
-def measure_players(item, info, det, players, n_eval, g, cache_dir, cancel=lambda: False, log=print):
+def frame_trace(k, c, geo, Hh):
+    """動画に重ねて表示する、コマごとの値（1 秒 10 コマ）。tilt: 体幹の傾き（度）、low: 腰の高さ（腰〜足首 ÷ 脊柱の長さ。倍）、
+    move: 腰の床の上の速さ（m/秒。補正していない映像では None）、low_m: 腰の高さ（m。表示用。補正していない映像では None）"""
+    ok = (c[:, [L_SH, R_SH, L_HIP, R_HIP]] > KP_TH).all(1)
+    with np.errstate(all='ignore'), warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        sh, hp = k[:, [L_SH, R_SH]].mean(1), k[:, [L_HIP, R_HIP]].mean(1)
+        tilt = np.where(ok, np.degrees(np.arctan2(np.abs(sh[:, 0] - hp[:, 0]), hp[:, 1] - sh[:, 1])), np.nan)
+        Lt = _local_torso(k, c)
+        okl = ok & (c[:, [L_ANK, R_ANK]] > KP_TH).all(1)
+        low = np.where(okl, (k[:, [L_ANK, R_ANK], 1].mean(1) - hp[:, 1]) / Lt, np.nan)
+    move = None
+    ft = floor_track(k, c, Hh, geo) if geo is not None else None
+    if ft is not None:
+        X, Z = _movavg(ft['X'], 3), _movavg(ft['Z'], 3)
+        with np.errstate(all='ignore'):
+            v = np.r_[np.nan, np.hypot(np.diff(X), np.diff(Z)) * FPS]
+        v[~ft['ok']] = np.nan
+        v[v > MOVE_MAX] = np.nan
+        move = v
+    # 表示用の腰の高さ（m）: 腰〜足首の高さ（画素）÷ 見かけの体の長さ（体幹＋太もも＋すね）× その選手の実際の体の長さ（床の位置から求めた m）。
+    # 点数は今までどおり脊柱の長さに対する倍率（low）で付ける
+    low_m = None
+    if ft is not None and ft.get('size_m'):
+        with np.errstate(all='ignore'):
+            low_m = np.where(okl, (k[:, [L_ANK, R_ANK], 1].mean(1) - hp[:, 1]) / Hh * ft['size_m'], np.nan)
+    return dict(tilt=tilt, low=low, low_m=low_m, move=move)
+
+
+def measure_players(item, info, det, players, n_eval, g, cache_dir, cancel=lambda: False, log=print, traces=None):
     """選んだ選手（players: [(追跡, グローブの色)]）の指標を計算する。g: 補正（geometry.Geo。補正しない時は None）。
     戻り値 (series [(k, c, glove)], 各選手の指標 m)。中止した時は None。
+    traces: リストを渡すと、選手ごとに動画に重ねて表示する値（frame_trace と、元の画面の骨格 k0、見つけた突・技）を入れる。
     analyze_item（動画編集ツール）と clip.py（Colab の解析ツール）で共通"""
-    series, pres = [], []
+    series, pres, raw0 = [], [], []
     for tr, glove in players:
         k, c = _series(det, tr)
+        raw0.append(k.copy())
         if g is not None:
             k = g.kp(k)
             c = np.where(np.isfinite(k).all(-1), c, 0)     # 補正後の画面に写らない点は使わない
@@ -1752,7 +1961,7 @@ def measure_players(item, info, det, players, n_eval, g, cache_dir, cancel=lambd
                 log(f'  組手の突の 30 コマでの検出に失敗しました: {e}')
                 continue
             have = [i / FPS for (i, _), x in zip(pre['cands'], speeds[qi] or []) if isinstance(x, tuple) and np.isfinite(x[0])]
-            add = [(v, f) for v, f, t in extra if all(abs(t - h) > 0.2 for h in have)]
+            add = [(v, f, t, e) for v, f, t, e in extra if all(abs(t - h) > 0.2 for h in have)]
             if add:
                 speeds[qi] = list(speeds[qi] or []) + add
     ms = []
@@ -1769,7 +1978,61 @@ def measure_players(item, info, det, players, n_eval, g, cache_dir, cancel=lambd
             raw['技の引き度_すばやく引いた技の割合'] = None if not f or f['ret_fast'] is None else round(f['ret_fast'], 3)
             raw['技の連続性_連続した技の割合'] = None if not f or f['cont'] is None else round(f['cont'], 3)
             raw['技_1本ごと_秒と種類と引くまでの秒'] = f['times'] if f else None
+            # 前後の動き（相手の方向）。移動の速度の点は前への速さで付ける
+            kd = None
+            if len(series) == 2 and g is not None:
+                o = series[1 - qi]
+                try:
+                    kd = kumite_dirs((k[:n_eval], c[:n_eval], pres[qi]['Hh']), (o[0][:n_eval], o[1][:n_eval], pres[1 - qi]['Hh']), g)
+                except Exception as e:
+                    log(f'  組手の前後の動きの計算に失敗しました: {e}')
+            raw['移動の速度_全体_m毎秒'] = raw.get('移動の速度_m毎秒')
+            raw['移動の速度_前_m毎秒'] = None if not kd or kd['fwd'] is None else round(kd['fwd'], 2)
+            raw['移動の速度_後_m毎秒'] = None if not kd or kd['back'] is None else round(kd['back'], 2)
+            raw['移動の動き始めの数_前と後'] = None if not kd else [kd['n_fwd'], kd['n_back']]
+            raw['下がり度_後ろへ動いた割合'] = None if not kd or kd['ratio'] is None else round(kd['ratio'], 3)
+            raw['移動の測り方'] = ('前後を合わせた動き。動き始めから1秒の最高の速さ（速い方から5回の平均。止まるまで1.5秒を超える走り込みは除く）。'
+                               '前・後ろの速さは相手の方向の成分、下がり度は相手の方向の動きのうち後ろへ動いた割合')
             rescore(m, 'kumite')
+        if traces is not None:
+            tw = frame_trace(k[:n_eval], c[:n_eval], g, pre['Hh'])
+            if item.kind == 'kumite':
+                tw['move'] = kd['v'] if kd else None
+            tt = det['t'][:n_eval]
+            ev = []                                   # 見つけた突: (秒, 手首の点, 速さ m/秒)
+            for (i, wr), x in zip(pre['cands'], sp or []):
+                if isinstance(x, tuple) and np.isfinite(x[0]) and i < len(tt):
+                    ev.append((float(tt[i]), int(wr), float(x[0])))
+            if item.kind == 'kumite' and sp is not None:
+                for x in sp[len(pre['cands']):]:      # 1 秒 30 コマで見つけた技の突（試合の始めからの秒）
+                    if isinstance(x, tuple) and len(x) >= 4 and np.isfinite(x[0]):
+                        ev.append((float(x[2]) + float(getattr(item, 'start', 0.0)), int(x[3]), float(x[0])))
+            tw.update(t=np.asarray(tt, np.float64), k0=raw0[qi][:n_eval], c=c[:n_eval], punch=ev, tech=[],
+                      kind=item.kind)
+            if item.kind != 'kumite':                 # 方向転換: (回し始めの秒, 回し終わりの秒, 速さ 度/秒)
+                try:
+                    fi = np.arange(len(tt))
+                    tw['turn'] = [(float(np.interp(a, fi, tt)), float(np.interp(b, fi, tt)), float(v), float(g_))
+                                  for a, b, v, g_ in turn_events(pre['b3'])]
+                except Exception:
+                    tw['turn'] = []
+            if item.kind != 'kumite':                 # 腰の上下動・低さの集計から外したコマ（metrics_of と同じ条件）
+                kk_, cc_ = k[:n_eval], c[:n_eval]
+                cl = closed_stance(kk_, cc_, pre['b3'])
+                ju = jumps(kk_, cc_, g)
+                tw['excl'] = np.where(ju, 2, np.where(cl, 1, 0)).astype(np.int8)    # 1 = 両足をそろえた, 2 = 跳躍
+            if item.kind == 'kumite' and tech:
+                f = tech[qi]
+                tl = [(float(a) + float(getattr(item, 'start', 0.0)), str(b), float(r_)) for a, b, r_ in (f['times'] if f else [])]
+                for n_, (a, b, r_) in enumerate(tl):     # 連続の何本目か（前の技から kumite_tech.GAP 秒以内なら続き）
+                    run = 1
+                    for m_ in range(n_ - 1, -1, -1):
+                        if tl[m_ + 1][0] - tl[m_][0] <= kumite_tech.GAP:
+                            run += 1
+                        else:
+                            break
+                    tw['tech'].append((a, b, r_, run))
+            traces.append(tw)
         ms.append(m)
     return series, ms
 
@@ -1797,14 +2060,24 @@ def analyze_item(item, red_side, info, cache_dir, cancel=lambda: False, log=prin
         ct = max(item.start, item.end - 0.2)
     fc = int(np.clip(np.searchsorted(det['t'], ct), 0, max(0, T - 1)))
     g = geo if ga else None
-    r = measure_players(item, info, det, players, n_eval, g, cache_dir, cancel, log)
+    traces = []
+    r = measure_players(item, info, det, players, n_eval, g, cache_dir, cancel, log, traces=traces)
     if r is None:
         return False
     series, ms = r
-    for (k, c, glove), m in zip(series, ms):
+    for n_, ((k, c, glove), m) in enumerate(zip(series, ms)):
         x = float(np.nanmedian(np.nanmean(k[:n_eval, [L_SH, R_SH, L_HIP, R_HIP], 0], 1)))
         box = _box_at(k, c, fc)
-        res['players'].append(dict(x=x, metrics=m, box=box, glove=[float(glove[0]), float(glove[1])]))
+        res['players'].append(dict(x=x, metrics=m, box=box, glove=[float(glove[0]), float(glove[1])], trace_i=n_))
+    # 動画に重ねて表示する値（解析結果の動画用）。補正後の座標の骨格 k も入れる
+    try:
+        for tw, (k, c, _) in zip(traces, series):
+            tw['k'] = k[:n_eval]
+        import pickle
+        with open(trace_path(cache_dir, item, key), 'wb') as fh:
+            pickle.dump(dict(traces=traces, start=item.start), fh)
+    except Exception as e:
+        log(f'  表示用の値を保存できませんでした: {e}')
     # 試合の始めの立ち位置: 2 人とも写っている最初の 3 秒の横の位置（組手の赤・青はこれで決める）
     if len(series) == 2:
         xs = [np.nanmean(np.where(c[:n_eval, [L_SH, R_SH, L_HIP, R_HIP]] > KP_TH, k[:n_eval, [L_SH, R_SH, L_HIP, R_HIP], 0], np.nan), 1)
@@ -1826,6 +2099,33 @@ def analyze_item(item, red_side, info, cache_dir, cancel=lambda: False, log=prin
     res['card_t'] = float(ct)
     item.metrics = res
     return True
+
+
+def trace_path(cache_dir, item, key=None):
+    """動画に重ねて表示する値（measure_players の traces）の保存先"""
+    key = key if key is not None else (item.metrics or {}).get('key')
+    h = hashlib.md5(json.dumps(key).encode()).hexdigest()[:12]
+    return os.path.join(cache_dir, f'trace_{os.path.splitext(os.path.basename(item.src))[0]}_{item.start:.1f}_{h}.pkl')
+
+
+def load_traces(cache_dir, item):
+    """保存した表示用の値（無ければ None）。dict(red=trace, blue=trace)"""
+    import pickle
+    m = item.metrics or {}
+    p = trace_path(cache_dir, item)
+    if not os.path.exists(p):
+        return None
+    try:
+        with open(p, 'rb') as fh:
+            tr = pickle.load(fh)['traces']
+    except Exception:
+        return None
+    out = {}
+    for side in ('red', 'blue'):
+        q = m.get(side)
+        if q and q.get('trace_i') is not None and q['trace_i'] < len(tr):
+            out[side] = tr[q['trace_i']]
+    return out or None
 
 
 def _assign(m, item, red_side):

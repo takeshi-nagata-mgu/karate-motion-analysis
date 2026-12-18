@@ -7,6 +7,8 @@ FONT_CANDIDATES = [
     r'C:\Windows\Fonts\NotoSansJP-VF.ttf',
     r'C:\Windows\Fonts\meiryo.ttc',
     r'C:\Windows\Fonts\msgothic.ttc',
+    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc',   # Colab（fonts-noto-cjk）
+    '/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc',
 ]
 
 

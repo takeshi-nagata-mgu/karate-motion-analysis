@@ -405,7 +405,7 @@ def _rot_points(det, R, fps, W, H):
     return dict(det, kp=kp)
 
 
-def _overlay(src, info, det, chosen, out, log, width=1280, t_off=0.0):
+def _overlay(src, info, det, chosen, out, log, width=1280, t_off=0.0, audio=None):
     """骨格の検出結果を重ねた動画（元の動画と同じ 1 秒のコマ数。最大 30 コマ）。
     骨格の検出は 1 秒 10 コマなので、選んだ人の骨格はコマの間を補間して、動画に合わせてなめらかに動かす。
     選んだ人は色付きの骨格と番号、ほかの人は細い灰色（いちばん近い検出のコマ）"""
@@ -420,7 +420,7 @@ def _overlay(src, info, det, chosen, out, log, width=1280, t_off=0.0):
     rd = subprocess.Popen(['ffmpeg', '-v', 'error', '-ss', f'{t0:.3f}', '-t', f'{dur:.3f}', '-i', src, '-an',
                            '-vf', f'fps={fps:.5f},scale={w}:{h},format=rgb24', '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
     wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', f'{fps:.5f}',
-                           '-i', '-', '-ss', f'{t0:.3f}', '-t', f'{dur:.3f}', '-i', src, '-map', '0:v', '-map', '1:a?',
+                           '-i', '-', '-ss', f'{t0 + (audio[1] if audio else 0):.3f}', '-t', f'{dur:.3f}', '-i', audio[0] if audio else src, '-map', '0:v', '-map', '1:a?',
                            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '23', '-c:a', 'aac', '-shortest',
                            '-movflags', '+faststart', out], stdin=subprocess.PIPE)
     ser = [P._series(det, tr) for tr in chosen]           # 選んだ人の (k (T,17,2), c (T,17))
@@ -467,15 +467,170 @@ def _overlay(src, info, det, chosen, out, log, width=1280, t_off=0.0):
     return out
 
 
+FOLLOW_H = 0.62        # 拡大して追う時、選手（2 人なら 2 人を囲む枠）の高さが画面の高さに占める割合（下の 3 割弱はグラフ）
+FOLLOW_TOP = 0.07      # 枠の上の余白（画面の高さに対する割合）
+FOLLOW_MIN = 0.35      # 切り出す高さの下限（元の画面の高さに対する割合。拡大しすぎて粗くならないように）
+FOLLOW_SMOOTH = 0.7    # 切り出す位置・大きさをならす幅（秒。ガウスの σ）
+
+
+def _follow_extent(ser, T):
+    """各コマで選んだ人（全員）の点を囲む枠 (x0, y0, x1, y1)。写っていないコマは nan"""
+    ext = np.full((T, 4), np.nan)
+    for i in range(T):
+        pts = [k[i][c[i] > P.KP_TH] for k, c in ser if (c[i] > P.KP_TH).sum() >= 5]
+        if pts:
+            q = np.concatenate(pts)
+            ext[i] = (*q.min(0), *q.max(0))
+    return ext
+
+
+FOLLOW_MX = 0.12       # 左右の余白（人の高さに対する割合。手首の点の先のこぶし・足先の分。突きで腕が出ても切れないように）
+FOLLOW_HOLD = 1.5      # 枠の大きさは前後この秒数の中で一番大きく要る値に合わせる（ならした時に、突きの一瞬などで枠が足りなくならないように）
+
+
+def _follow_boxes(ser, T, W, H, aspect, ext=None):
+    """1 秒 10 コマの各コマで切り出す枠 (cx, cy, h)（元の画素）。選んだ人（全員）を囲む枠が、画面の上 FOLLOW_H（下はグラフ）に
+    左右・上下とも収まるように。まず要る大きさを前後 FOLLOW_HOLD 秒の最大でとってからならし、ならした後に収まらないコマが
+    残れば、そこを広げてやり直す（2026-12-19: 突きで腕が出る・演武が画面から外れるのを直した）"""
+    from scipy.ndimage import gaussian_filter1d, maximum_filter1d
+    ext = _follow_extent(ser, T) if ext is None else ext
+    ok = np.isfinite(ext[:, 0])
+    if ok.sum() == 0:
+        return None
+    idx = np.arange(T)
+    e = np.stack([np.interp(idx, idx[ok], ext[ok, j]) for j in range(4)], 1)
+    x0, y0, x1, y1 = e.T
+    ph = np.maximum(y1 - y0, 1.0)
+    hmed = float(np.median(ph))                      # 人の高さ（しゃがむ・跳ぶでも余白が変わりすぎないように中央値も使う）
+    mx = FOLLOW_MX * np.maximum(ph, hmed)
+    L, R = x0 - mx, x1 + mx                           # 収めたい左右
+    Tp = y0 - 0.10 * np.maximum(ph, hmed)             # 頭の上（目の点の上に頭）
+    B = y1 + 0.06 * np.maximum(ph, hmed)              # 足の下
+    sg = FOLLOW_SMOOTH * P.FPS
+    hold = int(round(FOLLOW_HOLD * P.FPS))
+    boost = np.ones(T)
+    for _ in range(6):
+        # 要る高さ: 上下が上 FOLLOW_H（と上の余白）に、左右が幅に収まる
+        need = np.maximum((B - Tp) / (FOLLOW_H - FOLLOW_TOP), (R - L) / aspect) * boost
+        h = gaussian_filter1d(maximum_filter1d(need, 2 * hold + 1, mode='nearest'), sg, mode='nearest')
+        h = np.clip(h, FOLLOW_MIN * H, H)
+        w = np.minimum(h * aspect, W)
+        h = w / aspect
+        cx = gaussian_filter1d((L + R) / 2, sg, mode='nearest')
+        top = gaussian_filter1d(Tp, sg, mode='nearest')
+        cy = top - FOLLOW_TOP * h + h / 2
+        # 左右・上下のはみ出しは、まず位置をずらして直す（大きさは変えない）
+        cx = np.maximum(cx, R - w / 2); cx = np.minimum(cx, L + w / 2)
+        cy = np.minimum(cy, Tp - FOLLOW_TOP * h + h / 2)
+        cy = np.maximum(cy, B - (FOLLOW_H * h) + h / 2)
+        cx = gaussian_filter1d(cx, sg / 2, mode='nearest')
+        cy = gaussian_filter1d(cy, sg / 2, mode='nearest')
+        cx = np.clip(cx, w / 2, W - w / 2)
+        cy = np.clip(cy, h / 2, H - h / 2)
+        # 確かめる: 元の画面の中にある部分が、切り出した枠に収まっているか
+        out_ = _follow_misses(e, (L, Tp, R, B), cx, cy, h, aspect, W, H)
+        if not out_.any() or (h[out_] >= H - 1).all():
+            break
+        bad = maximum_filter1d(out_.astype(np.uint8), 2 * hold + 1) > 0
+        boost = np.where(bad, boost * 1.12, boost)
+    return cx, cy, h
+
+
+def _follow_misses(e, need, cx, cy, h, aspect, W, H, tol=2.0):
+    """切り出した枠（グラフより上の部分）から、収めたい範囲（元の画面に入る分だけ）がはみ出すコマ"""
+    L, Tp, R, B = need
+    w = h * aspect
+    l, r = np.maximum(L, 0), np.minimum(R, W)
+    t, b = np.maximum(Tp, 0), np.minimum(B, H)
+    return ((l < cx - w / 2 - tol) | (r > cx + w / 2 + tol) | (t < cy - h / 2 - tol) |
+            (b > cy - h / 2 + FOLLOW_H * h + tol))
+
+
+SCORE_SHOW = 6.0     # 解析結果を重ねた動画の最後に、点数の画面を出す秒数（試合動画の試合後の表示と同じ。ユーザーの指示 2026-12-19）
+
+
+def _overlay_follow(src, info, det, chosen, traces, kind, out, log, width=1280, t_off=0.0, ms=None, audio=None):
+    """選んだ選手を拡大して追い、骨格と解析結果（overlay.py: 体幹の傾き・腰の高さ・移動・突・技・下のグラフ）を重ねた動画。
+    元の動画と同じ 1 秒のコマ数（最大 30 コマ）。出力は 16:9（縦長の動画は 9:16）"""
+    import cv2
+    from . import overlay as OV
+    W, H = info['width'], info['height']
+    portrait = H > W
+    OW, OH = (720, 1280) if portrait else (width, int(round(width * 9 / 16 / 2)) * 2)
+    aspect = OW / OH
+    rw = min(W, 1920 if not portrait else 1080) // 2 * 2       # 読み出す大きさ（元が大きい時は縮めて読む）
+    rh = int(round(H * rw / W / 2)) * 2
+    s = rw / W
+    fps = min(30.0, punch_hifps._fps(info))
+    t0, T = float(det['t'][0]), len(det['t'])
+    dur = T / P.FPS
+    ser = [P._series(det, tr) for tr in chosen]
+    ext = _follow_extent(ser, T)
+    fb = _follow_boxes(ser, T, W, H, aspect, ext)
+    if fb is None:
+        raise RuntimeError('選手が写っていません')
+    # 確かめる: 選手の点（目・手首・足首など）が、グラフより上の見える範囲から外れたコマ（元の画面から外れている分は除く）
+    ok_ = np.isfinite(ext[:, 0])
+    miss = _follow_misses(ext, (ext[:, 0], ext[:, 1], ext[:, 2], ext[:, 3]), *fb, aspect, W, H)[ok_]
+    log(f'拡大して追う枠: 選手の点が見える範囲から外れたコマ {int(miss.sum())} / {int(ok_.sum())}')
+    tracks = [OV.Track(tr, COLORS[q % len(COLORS)], use='k0') for q, tr in enumerate(traces)]
+    painter = OV.Painter(OW, OH, tracks, kind)
+    rd = subprocess.Popen(['ffmpeg', '-v', 'error', '-ss', f'{t0:.3f}', '-t', f'{dur:.3f}', '-i', src, '-an',
+                           '-vf', f'fps={fps:.5f},scale={rw}:{rh},format=rgb24', '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
+    wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{OW}x{OH}', '-r', f'{fps:.5f}',
+                           '-i', '-', '-ss', f'{t0 + (audio[1] if audio else 0):.3f}', '-t', f'{dur:.3f}', '-i', audio[0] if audio else src, '-map', '0:v', '-map', '1:a?',
+                           '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '23', '-c:a', 'aac', '-af', 'apad',
+                           '-t', f'{dur + (SCORE_SHOW if ms else 0):.3f}',       # 点数の画面の間は音なし（apad で無音を足す）
+                           '-movflags', '+faststart', out], stdin=subprocess.PIPE)
+    idx = np.arange(T)
+    n = 0
+    try:
+        while True:
+            buf = rd.stdout.read(rw * rh * 3)
+            if len(buf) < rw * rh * 3:
+                break
+            img = np.frombuffer(buf, np.uint8).reshape(rh, rw, 3)
+            t = t0 + n / fps
+            x = np.clip((t - t0) * P.FPS, 0, T - 1)
+            cx, cy, h = (float(np.interp(x, idx, a)) for a in fb)
+            w = h * aspect
+            x0, y0 = cx - w / 2, cy - h / 2
+            M = np.array([[OW / w, 0, -x0 * OW / w], [0, OH / h, -y0 * OH / h]]) @ np.diag([1 / s, 1 / s, 1])   # 読んだ画素 → 出力
+            frame = cv2.warpAffine(img, M, (OW, OH), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+            xf = lambda p, x0=x0, y0=y0, w=w, h=h: (p - [x0, y0]) * [OW / w, OH / h]
+            frame = painter.draw(np.ascontiguousarray(frame), t, xf)
+            cv2.putText(frame, f'{t_off + t:.1f}s', (10, 34), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+            wr.stdin.write(np.ascontiguousarray(frame).tobytes())
+            last = frame
+            n += 1
+        # 最後に点数の画面（最後のコマを暗くした上に、選手ごとのパネル。骨格の色と同じ枠）
+        if ms and n:
+            from PIL import Image
+            from .card import render_score
+            panels = [(f'選手 {q + 1}', COLORS[q % len(COLORS)], m) for q, m in enumerate(ms)]
+            sc = np.asarray(render_score(Image.fromarray(np.ascontiguousarray(last)), panels, kind, (OW, OH)))
+            nf = int(round(SCORE_SHOW * fps))
+            for q in range(nf):              # 0.3 秒で明るく出す
+                al = min(1.0, (q + 1) / (0.3 * fps))
+                f_ = sc if al >= 1 else (sc * al + last * (1 - al)).astype(np.uint8)
+                wr.stdin.write(np.ascontiguousarray(f_).tobytes())
+    finally:
+        rd.stdout.close(); rd.wait()
+        wr.stdin.close(); wr.wait()
+    return out
+
+
 KEYS = {'kata': [('体幹の垂直性', [('体幹の傾き_中央値_度', '体幹の傾き（中央値）', '度')]),
-                 ('上下動の少なさ・腰の低さ', [('上下動_体幹長比_%', '腰の上下動（体幹の長さに対して）', '%'), ('腰の高さ_脊柱長比', '腰の高さ（脊柱の長さに対して）', '倍'), ('閉足立ち_除いた秒', '両足をそろえて立っていたので外した時間', '秒'), ('跳躍_除いた秒', '跳躍（両足が床から離れた）で外した時間', '秒')]),
+                 ('上下動の少なさ・腰の低さ', [('上下動_体幹長比_%', '腰の上下動（体幹の長さに対して）', '%'), ('腰の高さ_脊柱長比', '腰の高さ（脊柱の長さに対して）', '倍'), ('閉足立ち_除いた秒', '立って構えていた・演武の前後で外した時間', '秒'), ('跳躍_除いた秒', '跳躍（両足が床から離れた）で外した時間', '秒')]),
                  ('緩急度', [('緩急_素点', '静と動のコントラストの素点', '')]),
                  ('突の速度', [('突の速度_m毎秒', '突の速さ', 'm/秒'), ('突の数', '見つけた突', '本')]),
-                 ('移動の速度', [('移動の速度_m毎秒', '移動の速さ', 'm/秒')])],
+                 ('移動の速度', [('移動の速度_m毎秒', '移動の速さ', 'm/秒')]),
+                 ('方向転換の速さ', [('方向転換の速さ_度毎秒', '方向転換の回る速さ（中央値）', '度/秒'), ('方向転換の数', '見つけた方向転換', '回')])],
         'kumite': [('突の速度', [('突の速度_m毎秒', '突の速さ', 'm/秒'), ('突の数', '見つけた突', '本')]),
-                   ('移動の速度', [('移動の速度_m毎秒', '移動の速さ', 'm/秒')]),
+                   ('移動の速度', [('移動の速度_m毎秒', '移動の速さ（前後を合わせて）', 'm/秒'), ('移動の速度_前_m毎秒', '前（相手の方）への速さ', 'm/秒'), ('移動の速度_後_m毎秒', '後ろへの速さ', 'm/秒')]),
                    ('技の引き度', [('技の引き度_すばやく引いた技の割合', 'すばやく引いた技の割合', '')]),
-                   ('技の連続性', [('技の連続性_連続した技の割合', '連続技の中の技の割合', ''), ('技の数', '見つけた技', '本')])]}
+                   ('技の連続性', [('技の連続性_連続した技の割合', '連続技の中の技の割合', ''), ('技の数', '見つけた技', '本')]),
+                   ('下がり度', [('下がり度_後ろへ動いた割合', '相手の方向の動きのうち後ろへ動いた割合', '')])]}
 
 
 BACK_MAX = 0.45      # 形: 選手がカメラに背中を向けていた時間がこの割合以上なら、突の速度は測らない（「—」）。
@@ -702,7 +857,8 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
     geo_txt = cam_txt + '。' + geo_txt + ('\n' + stab_txt if stab_txt else '')
     log('指標を計算しています（突・技は 1 秒 30 コマで測り直します）...')
     item = types.SimpleNamespace(src=src, start=float(t0), end=t1, mid=t1, kind=kind, swap=False)
-    r = P.measure_players(item, info, det, [(tr, np.zeros(2)) for tr in chosen], T, geo, cache, log=log)
+    traces = []
+    r = P.measure_players(item, info, det, [(tr, np.zeros(2)) for tr in chosen], T, geo, cache, log=log, traces=traces)
     if r is None:
         raise RuntimeError('解析を中止しました')
     _, ms = r
@@ -717,7 +873,8 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
             new = (P.CAM_HEIGHT - P.ANKLE_H) * k + P.ANKLE_H
             log(f'選手の身長から、カメラの高さを {new:.2f} m と決めました（入力 {cam_h:.2f} m の代わり）。指標を計算し直しています...')
             P.CAM_HEIGHT = new
-            r = P.measure_players(item, info, det, [(tr, np.zeros(2)) for tr in chosen], T, geo, cache, log=log)
+            traces = []
+            r = P.measure_players(item, info, det, [(tr, np.zeros(2)) for tr in chosen], T, geo, cache, log=log, traces=traces)
             if r is None:
                 raise RuntimeError('解析を中止しました')
             _, ms = r
@@ -725,8 +882,13 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
             cam_src = f'（選手の身長 {len(ratios)} 人分から推定）'
         else:
             cam_src = '（身長が入っていましたが、推定身長を測れなかったため、入力したカメラの高さを使いました）'
-    log('骨格の検出結果の動画を作っています...')
-    video = _overlay(src, info, det, chosen, os.path.join(work_dir, 'skeleton.mp4'), log, t_off=T0 - float(t0))
+    aud = (src0, T0) if st else None     # 手ぶれを補正した映像には音声が無い: 元の動画の音声（補正した映像の 0 秒 ＝ 元の T0 秒）
+    log('骨格の検出結果と解析結果を重ねた動画（選手を拡大して追う）を作っています...')
+    try:
+        video = _overlay_follow(src, info, det, chosen, traces, kind, os.path.join(work_dir, 'skeleton.mp4'), log, t_off=T0 - float(t0), ms=ms, audio=aud)
+    except Exception as e:
+        log(f'解析結果を重ねた動画を作れなかったので、骨格だけの動画にします: {e}')
+        video = _overlay(src, info, det, chosen, os.path.join(work_dir, 'skeleton.mp4'), log, t_off=T0 - float(t0), audio=aud)
     series = []
     for tr in chosen:
         k, c = P._series(det, tr)

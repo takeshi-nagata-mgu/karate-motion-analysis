@@ -421,10 +421,111 @@ def export(project, out_path, size=(3840, 2160), quality=21, workers=3,
         log(f'試合一覧: {rep}')
     except Exception as e:
         log(f'試合一覧の書き出しに失敗: {e}')
+    if getattr(project, 'analysis_video', True) and not cancel():
+        try:
+            ap = export_analysis(project, out_path, jobs, files, owners, infos, geos, log=log, cancel=cancel)
+            if ap:
+                log(f'動作解析の結果を重ねた動画: {ap}')
+        except Exception as e:
+            log(f'動作解析の結果を重ねた動画を作れませんでした: {e}')
     if progress:
         progress(1.0)
     log(f'完成: {out_path}')
     return out_path
+
+
+ANALYSIS_SIZE = (1920, 1080)          # 動作解析の結果を重ねた動画の大きさ（スマホで見る・YouTube に上げる。ユーザー指定 2026-12-18）
+
+
+def analysis_path(out_path):
+    return os.path.splitext(out_path)[0] + '_動作解析.mp4'
+
+
+def export_analysis(project, out_path, jobs, files, owners, infos, geos, log=print, cancel=lambda: False, size=ANALYSIS_SIZE):
+    """書き出した編集動画（out_path）と全く同じコマに、動作解析の結果（骨格・数値・グラフ。overlay.py）を重ねた動画を、
+    別のファイル（…_動作解析.mp4）に書く。タイトル・指標の表示などのコマはそのまま。音声は編集動画のものをそのまま使う。
+    時刻は編集動画と同じなので、試合一覧の時刻（YouTube の開始秒など）はどちらの動画にも使える"""
+    import numpy as np
+    from . import pose, overlay as OV
+    OW, OH = size
+    cdir = os.path.join(project.folder or os.path.dirname(project.items[0].src), '_karate_analysis', 'pose')
+    # 試合ごとの表示用の値（無ければ、その試合だけ解析し直して作る。骨格の検出はキャッシュを使う）
+    painters = {}
+    for j, (i, role) in zip(jobs, owners):
+        if role != 'video' or i in painters:
+            continue
+        it = project.items[i]
+        if it.kind not in ('kata', 'kumite'):
+            continue
+        tr = pose.load_traces(cdir, it)
+        if tr is None:
+            log(f'  表示用の値を作っています: {os.path.basename(it.src)} {it.start:.0f}秒')
+            side = project.kata_red_side if it.kind == 'kata' else project.kumite_red_side
+            nxt = [x.start for x in project.items if x.kind in ('kata', 'kumite', 'clip') and x.src == it.src and x.start > it.start]
+            pose.model(log)
+            pose.analyze_item(it, side, infos[it.src], cdir, cancel, log, until=(min(nxt) - 1.0) if nxt else None,
+                              geo=geos.get(it.src))
+            tr = pose.load_traces(cdir, it)
+        if not tr:
+            painters[i] = None
+            continue
+        tracks = [OV.Track(tr[sd], OV.RED if sd == 'red' else OV.BLUE, use='k') for sd in ('red', 'blue') if sd in tr]
+        painters[i] = OV.Painter(OW, OH, tracks, it.kind)
+    # 編集動画のコマ → (区間, その区間の中のコマの番号)
+    fps = FPS_NUM / FPS_DEN
+    nfr = {f: int(round(probe(f)['duration'] * fps)) for f in set(files)}
+    segs, n0 = [], 0
+    for j, f, (i, role) in zip(jobs, files, owners):
+        segs.append((n0, n0 + nfr[f], j, i, role))
+        n0 += nfr[f]
+    total = n0
+    ap = analysis_path(out_path)
+    tmp = ap + '.part.mp4'
+    rd = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', out_path, '-an', '-vf', f'scale={OW}:{OH}:flags=bicubic,format=rgb24',
+                           '-f', 'rawvideo', '-'], stdout=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
+    wr = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{OW}x{OH}',
+                           '-r', f'{FPS_NUM}/{FPS_DEN}', '-i', '-', '-i', out_path, '-map', '0:v', '-map', '1:a?']
+                          + enc_args(21) + ['-c:a', 'copy', '-movflags', '+faststart', tmp],
+                          stdin=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
+    si, n, fsz = 0, 0, OW * OH * 3
+    log(f'動作解析の結果を重ねた動画を作っています（{total / fps / 60:.0f} 分）...')
+    try:
+        while True:
+            if cancel():
+                return None
+            buf = rd.stdout.read(fsz)
+            if len(buf) < fsz:
+                break
+            while si < len(segs) - 1 and n >= segs[si][1]:
+                si += 1
+            a, b, j, i, role = segs[si]
+            img = np.frombuffer(buf, np.uint8).reshape(OH, OW, 3)
+            pt = painters.get(i) if role == 'video' else None
+            if pt is not None:
+                src, s0 = j[1], j[2]
+                W, H = infos[src]['width'], infos[src]['height']
+                tl = (n - a) * FPS_DEN / FPS_NUM               # 区間の中の秒（render_segment・render_follow と同じ）
+                if len(j) > 7:
+                    keys = j[7]
+                    kt = [k[0] for k in keys]
+                    z = float(np.interp(s0 + tl, kt, [k[3] if len(k) > 3 else j[4] for k in keys]))
+                    x, y, w, h = crop_box(W, H, z, float(np.interp(s0 + tl, kt, [k[1] for k in keys])),
+                                          float(np.interp(s0 + tl, kt, [k[2] for k in keys])))
+                elif j[4] > 1.001:
+                    x, y, w, h = crop_box(W, H, j[4], j[5], j[6])
+                else:
+                    x, y, w, h = 0, 0, W, H
+                xf = lambda p, x=x, y=y, w=w, h=h: (p - [x, y]) * [OW / w, OH / h]
+                img = pt.draw(img.copy(), s0 + tl, xf)
+            wr.stdin.write(np.ascontiguousarray(img).tobytes())
+            n += 1
+    finally:
+        rd.stdout.close(); rd.wait()
+        wr.stdin.close(); wr.wait()
+    if n < total - 2:
+        raise RuntimeError(f'途中で切れました（{n} / {total} コマ）')
+    os.replace(tmp, ap)
+    return ap
 
 
 def _hms(sec):
