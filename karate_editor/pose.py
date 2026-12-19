@@ -82,10 +82,10 @@ LOW_Q = 25                                # 腰の低さ: 試合中の腰の高�
 MOVE_KATA_Q = 0.8                         # 形の移動: 速さの、速い方から 2 割の平均
 PUNCH_MIN = 3                             # 突の速度の点を付けるのに必要な突の数
 PTS_KNEE = 85.0                           # これより上の点は、100 点に近づくほど上がりにくくする（pts）
-TOP_PTS = 94.5                            # 各指標の 1 位の点。1 位の人（形・組手を合わせて、試合の平均）の平均点がちょうど 80 点になる値
+TOP_PTS = 94.0                            # 各指標の 1 位の点。1 位の人（形・組手を合わせて、試合の平均）の平均点がちょうど 80 点になる値
 SD_PTS = 10.0                             # 道場のばらつき（選手ごとの平均の標準偏差）1 つ分の点
-SCORE_REF = dict(tilt=3.0025, bob=4.76, low=1.248, kan=1.322, punch=6.12, move=1.7467, hiki=0.9083, ren=0.6178, back=0.391, turn=177.75)   # 1 位の値（TOP_PTS 点）
-SCORE_SD = dict(tilt=0.6029, bob=0.6877, low=0.0389, kan=0.1099, punch=0.9732, move=0.2086, hiki=0.2047, ren=0.1775, back=0.0413, turn=19.0415)                   # 道場のばらつき
+SCORE_REF = dict(tilt=3.0025, bob=4.76, low=1.248, kan=1.322, punch=5.93, move=1.7467, hiki=0.9723, ren=0.6042, back=0.383, turn=177.75)   # 1 位の値（TOP_PTS 点）
+SCORE_SD = dict(tilt=0.6029, bob=0.6877, low=0.0389, kan=0.1099, punch=0.9534, move=0.209, hiki=0.2024, ren=0.1725, back=0.0466, turn=19.0415)                   # 道場のばらつき
 LOWER_BETTER = ('tilt', 'bob', 'low', 'back')
 TWIN_GAP = 0.05                           # 突: 左右の手首でこの秒数以内に同時に出た突は 1 本と数える（連続技の右→左は別々に数える）
 # 平均点の重み。形は 5 項目、組手は 突・移動・技の引き度・技の連続性 の 4 項目（組手は垂直性・上下動と腰の低さ・緩急度を付けない）。
@@ -510,6 +510,145 @@ def pick_players(det, n_eval, use_gloves=False):
         pair = (cand[0],)
     trs = _fill_gaps(det, [x['tr'] for x in (pair or ())], tracks)
     return [(tr, x['glove']) for tr, x in zip(trs, pair or ())]
+
+
+APP_VERSION = 1
+APP_BINS = (8, 3, 3)          # 見た目の色の分布（HSV の色相・彩度・明るさの区切り）
+
+
+def _app_regions(k, c, Lt):
+    """1 人の頭と胴の四角（検出に渡した画像の画素）。点が足りなければ None"""
+    out = []
+    face = [q for q in range(5) if c[q] > KP_TH]
+    if face and np.isfinite(Lt):
+        cx, cy = k[face, 0].mean(), k[face, 1].mean()
+        r = 0.42 * Lt
+        out.append((cx - r, cy - 1.1 * r, cx + r, cy + 0.9 * r))
+    else:
+        out.append(None)
+    q = [L_SH, R_SH, L_HIP, R_HIP]
+    if (c[q] > KP_TH).all():
+        x0, x1 = k[q, 0].min(), k[q, 0].max()
+        y0, y1 = k[q, 1].min(), k[q, 1].max()
+        pad = 0.1 * Lt
+        out.append((x0 - pad, y0, x1 + pad, y1))
+    else:
+        out.append(None)
+    return out
+
+
+def appearance(item, info, det, crop, cache_path=None, cancel=lambda: False):
+    """検出した全員の見た目（頭と胴の色の分布）。(T, P, 2, D)、無い所は nan。
+    組手の選手が組み合って重なった後に、赤と青を取り違えないために使う（フェースガードの有無・髪・道着の色など）"""
+    import cv2
+    if cache_path and os.path.exists(cache_path):
+        d = np.load(cache_path)
+        if int(d['v']) == APP_VERSION and d['a'].shape[:2] == det['kp'].shape[:2]:
+            return d['a'].astype(np.float32)
+    W, H = info['width'], info['height']
+    x0, y0, w, h = crop_box(W, H, *crop)
+    T, P = det['kp'].shape[:2]
+    D = int(np.prod(APP_BINS))
+    A = np.full((T, P, 2, D), np.nan, np.float32)
+    t = 0
+    for fr in read_frames(item.src, item.start, item.end, crop, info):
+        if t >= T:
+            break
+        if cancel():
+            return None
+        hsv = cv2.cvtColor(fr, cv2.COLOR_BGR2HSV)
+        kk = det['kp'][t].copy()
+        kk[..., 0] = (kk[..., 0] - x0) * (AW / w)
+        kk[..., 1] = (kk[..., 1] - y0) * (AH / h)
+        cen, L = _center_size(kk, det['sc'][t])
+        for i in range(P):
+            if not np.isfinite(cen[i]).all():
+                continue
+            for j, b in enumerate(_app_regions(kk[i], det['sc'][t, i], L[i])):
+                if b is None:
+                    continue
+                a0, b0, a1, b1 = [int(round(v)) for v in b]
+                a0, b0, a1, b1 = max(0, a0), max(0, b0), min(AW, a1), min(AH, b1)
+                if a1 - a0 < 4 or b1 - b0 < 4:
+                    continue
+                hist = cv2.calcHist([hsv[b0:b1, a0:a1]], [0, 1, 2], None, list(APP_BINS), [0, 180, 0, 256, 0, 256]).ravel()
+                A[t, i, j] = hist / max(hist.sum(), 1)
+        t += 1
+    if cache_path:
+        np.savez_compressed(cache_path, a=A.astype(np.float16), v=APP_VERSION)
+    return A
+
+
+def _app_dist(a, b):
+    """色の分布の違い（Hellinger 距離。0〜1）。無い時は nan"""
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):
+        return np.nan
+    return float(np.sqrt(max(0.0, 1 - np.sum(np.sqrt(a * b)))))
+
+
+def fix_identity(det, players, A, log=print):
+    """2 人の選手の追跡が、組み合って重なった時に入れ替わったのを、見た目で直す。
+    2 人が近い（または片方が見えない）時だけ入れ替わりが起こりうるとして、各コマで「そのまま」「入れ替え」のどちらが
+    それぞれの選手の見た目（試合全体で求め直す）に合うかを、ビタビ法で決める（離れている間は入れ替えない）。
+    2026-12-19: 組手の決勝で、フェースガードの選手とつけていない選手が何度も入れ替わっていた"""
+    if len(players) != 2 or A is None:
+        return players, 0
+    T = len(det['kp'])
+    (ta, ga), (tb, gb) = players
+    pa = np.full(T, -1); pa[ta[0]] = ta[1]
+    pb = np.full(T, -1); pb[tb[0]] = tb[1]
+    cen = np.full((T, 2, 2), np.nan); Ls = np.full((T, 2), np.nan)
+    for t in range(T):
+        cc, L = _center_size(det['kp'][t], det['sc'][t])
+        for q, pp in enumerate((pa[t], pb[t])):
+            if pp >= 0:
+                cen[t, q], Ls[t, q] = cc[pp], L[pp]
+    def feat(pp, t):
+        return A[t, pp] if pp >= 0 else np.full(A.shape[2:], np.nan)
+    fa = np.stack([feat(pa[t], t) for t in range(T)]); fb = np.stack([feat(pb[t], t) for t in range(T)])
+    dist = np.linalg.norm(cen[:, 0] - cen[:, 1], axis=1) / np.nanmean(Ls, 1)
+    # 入れ替わりが起こりうるコマ: 2 人が体幹 2.5 本分より近い、またはどちらかが見えない（その前後 1 コマも）
+    can = ~(dist > 2.5)
+    can = can | np.roll(can, 1) | np.roll(can, -1)
+    far = ~can
+    swap = np.zeros(T, bool)
+    for it in range(4):
+        # 見た目の代表（今の割り当てで、2 人が離れているコマの中央値）
+        A1 = np.where(swap[:, None, None], fb, fa); B1 = np.where(swap[:, None, None], fa, fb)
+        sel = far & np.isfinite(A1).all((1, 2)) & np.isfinite(B1).all((1, 2))
+        if sel.sum() < 10:
+            return players, 0
+        PA, PB = np.median(A1[sel], 0), np.median(B1[sel], 0)
+        def e(x, y):   # x の人を A、y の人を B とした時の違い（頭と胴の平均）
+            ds = [_app_dist(x[j], PA[j]) for j in range(2)] + [_app_dist(y[j], PB[j]) for j in range(2)]
+            ds = [d for d in ds if np.isfinite(d)]
+            return float(np.mean(ds)) if ds else 0.0
+        ek = np.array([e(fa[t], fb[t]) for t in range(T)])
+        es = np.array([e(fb[t], fa[t]) for t in range(T)])
+        # ビタビ法（状態 0: そのまま、1: 入れ替え）。離れている時に状態を変えるのは禁止、近い時は少しの手間
+        INF, tau = 1e9, 0.15
+        cost = np.array([ek[0], es[0]]); back = np.zeros((T, 2), int)
+        for t in range(1, T):
+            tr = tau if can[t] else INF
+            nc = np.empty(2)
+            for s_ in range(2):
+                stay, move = cost[s_], cost[1 - s_] + tr
+                back[t, s_] = s_ if stay <= move else 1 - s_
+                nc[s_] = min(stay, move) + (ek[t] if s_ == 0 else es[t])
+            cost = nc
+        st = int(np.argmin(cost)); new = np.zeros(T, bool)
+        for t in range(T - 1, -1, -1):
+            new[t] = st == 1; st = back[t, st]
+        if (new == swap).all():
+            break
+        swap = new
+    n = int(np.sum(swap[1:] != swap[:-1]) + swap[0])
+    if not swap.any():
+        return players, 0
+    na = np.where(swap, pb, pa); nb = np.where(swap, pa, pb)
+    mk = lambda pp: (np.where(pp >= 0)[0], pp[pp >= 0])
+    log(f'  見た目で、選手の取り違えを {n} か所直しました（{swap.sum() / FPS:.1f} 秒分）')
+    return [(mk(na), ga), (mk(nb), gb)], n
 
 
 def _fill_gaps(det, chosen, tracks):
@@ -1822,6 +1961,8 @@ def det_key(item, geo_active=False):
 
 def item_key(item, sig=None):
     k = det_key(item, sig is not None) + [SCORE_VERSION]
+    if item.kind == 'kumite':
+        k += ['app', APP_VERSION]       # 見た目で取り違えを直す（2026-12-19〜）
     return k + [sig] if sig is not None else k
 
 
@@ -2051,6 +2192,13 @@ def analyze_item(item, red_side, info, cache_dir, cancel=lambda: False, log=prin
     T = len(det['t'])
     n_eval = T if item.kind != 'kata' else max(1, min(T, int(round((item.mid - item.start) * FPS))))
     players = pick_players(det, n_eval, use_gloves=item.kind == 'kumite')
+    if item.kind == 'kumite' and len(players) == 2:
+        # 組み合って重なった後の取り違えを、見た目（頭と胴の色）で直す
+        try:
+            A = appearance(item, info, det, crop, path[:-4] + f'_app{APP_VERSION}.npz', cancel)
+            players, _ = fix_identity(det, players, A, log)
+        except Exception as e:
+            log(f'  見た目での取り違えの確かめに失敗しました（位置だけで追います）: {e}')
     res = {'key': key, 'players': []}
     # 試合後の数値表示の背景にする「勝ちの宣言の直後」の時刻と、その時の選手の位置
     ct = declare_time(item, info, cache_dir, until, cancel)

@@ -857,6 +857,15 @@ def analyze(src, t0, t1, kind, picks, cam_h=1.5, camera='normal', level=True, wo
     geo_txt = cam_txt + '。' + geo_txt + ('\n' + stab_txt if stab_txt else '')
     log('指標を計算しています（突・技は 1 秒 30 コマで測り直します）...')
     item = types.SimpleNamespace(src=src, start=float(t0), end=t1, mid=t1, kind=kind, swap=False)
+    if kind == 'kumite' and len(chosen) == 2:
+        # 組み合って重なった後の取り違えを、見た目（頭と胴の色。フェースガードの有無・髪など）で直す（2026-12-19）
+        try:
+            log('2 人の見た目（頭と胴の色）を調べて、取り違えがないか確かめています...')
+            A = P.appearance(item, info, det, (1.0, 0.5, 0.5), os.path.join(cache, 'appearance.npz'))
+            fixed, _ = P.fix_identity(det, [(tr, np.zeros(2)) for tr in chosen], A, log)
+            chosen = [tr for tr, _ in fixed]
+        except Exception as e:
+            log(f'見た目での確かめに失敗しました（位置だけで追います）: {e}')
     traces = []
     r = P.measure_players(item, info, det, [(tr, np.zeros(2)) for tr in chosen], T, geo, cache, log=log, traces=traces)
     if r is None:

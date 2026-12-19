@@ -228,6 +228,9 @@ class Painter:
             pil.paste(self.panel, (0, self.gy), self.panel)
         d = ImageDraw.Draw(pil)
         self._placed = []                            # このコマに書いた文字の枠（重ならないようにずらす）
+        self._t = float(t)
+        if not hasattr(self, '_lab'):
+            self._lab = {}                           # 文字ごとの前のコマの位置（なめらかに動かす）
         for n, (tk, f) in enumerate(zip(self.tracks, frames)):
             opp = None
             if self.kind == 'kumite':
@@ -235,6 +238,7 @@ class Painter:
                 opp = o[0] if o else None
             if f is not None:
                 self._labels(d, tk, f, t, opp)
+        self._lab = {k: v for k, v in self._lab.items() if v[2] == self._t}   # このコマに出なかった文字は忘れる（次に出る時はその場に置く）
         if self.panel is not None and self.span[0] - 0.5 <= t <= self.span[1] + 0.5:
             x = float(self._x(t))
             d.line([(x, self.gy), (x, self.OH)], fill=(255, 255, 255), width=max(1, self.lw - 1))
@@ -249,9 +253,14 @@ class Painter:
                         d.ellipse([x - r, y - r, x + r, y + r], fill=col, outline=(255, 255, 255))
         return np.array(pil)
 
-    def _text(self, d, xy, s, color, size=None, anchor='mm', box=False):
+    LAB_TAU = 0.12      # 文字の位置をならす時間（秒）。選手の動きで、表示が急に跳ばないように（ユーザーの指示 2026-12-19）
+
+    def _text(self, d, xy, s, color, size=None, anchor='mm', box=False, key=None):
         f = font(size or self.fs)
         x, y = float(xy[0]), float(xy[1])
+        t = getattr(self, '_t', None)
+        lab = getattr(self, '_lab', None)
+        prev = lab.get(key) if (key is not None and lab is not None) else None
         # 文字が画面（グラフの上）からはみ出さないように、まるごと内側へずらす
         b = d.textbbox((x, y), s, font=f, anchor=anchor)
         pad = int((size or self.fs) * 0.25)
@@ -270,6 +279,14 @@ class Painter:
                     if b[1] + dy >= pad and b[3] + dy <= ymax and not hit(dy):
                         y += dy
                         break
+        # 同じ文字（key）は、前のコマの位置からなめらかに動かす（重なりよけでずらした分も。試合の切り替わりなど
+        # 0.3 秒以上あいた時と、前のコマに出ていなかった時は、その場に置く）。前も今も画面の中なので、間も画面の中
+        if key is not None and lab is not None and t is not None:
+            if prev is not None and 0 < t - prev[3] <= 0.3:
+                a = 1 - np.exp(-(t - prev[3]) / self.LAB_TAU)
+                x, y = prev[0] + a * (x - prev[0]), prev[1] + a * (y - prev[1])
+            lab[key] = (x, y, t, t)
+        if placed is not None:
             b = d.textbbox((x, y), s, font=f, anchor=anchor)
             e_ = pad * (1.2 if box else 0.5)            # 色の帯の分も広く
             placed.append((b[0] - e_, b[1] - e_, b[2] + e_, b[3] + e_))
@@ -307,38 +324,28 @@ class Painter:
                 face = 1
         tk.face = face
         fs = self.fs
+        K = id(tk)
+        # 頭の上の文字は、頭（目・耳・鼻）の位置に合わせる。骨格全体の枠の上端に合わせると、腕を上げた時に跳ぶ
+        hd = [j for j in range(5) if ok[j]]
+        head = np.array([p[hd, 0].mean(), p[hd, 1].min()]) if hd else np.array([sh[0], sh[1] - hgt * 0.12])
+        top = head[1] - hgt * 0.07
         if self.kind != 'kumite':
-            # 方向転換（腰・肩の向きを 70 度以上変える）の間と、その後 EVENT_SHOW 秒: 回した角度と回る速さ。
-            # 先に置いて、傾きの文字がこれと重なる時は傾きの方をずらす（画面の上端で帯が傾きに重なっていた）
+            # 方向転換（腰・肩の向きを 70 度以上変える）の間と、その後 EVENT_SHOW 秒: 回した角度と回る速さ（ほかの数値と同じ表示）
             for a, b, sp, ang in [e for e in tk.turn if e[0] - 0.1 <= t <= e[1] + EVENT_SHOW][-1:]:
                 s_ = f'回転 {ang:.0f}°（{sp:.0f} 度/秒）' if ang is not None else f'回転 {sp:.0f} 度/秒'
-                self._text(d, ((x0 + x1) / 2, y0 - fs * 2.0), s_, tk.color, box=True)
+                self._text(d, (head[0], top - fs * 1.9), s_, tk.color, key=(K, 'turn'))
             v = tk.val('tilt', t)
             if v is not None:
-                self._text(d, ((x0 + x1) / 2, y0 - fs * 0.9), f'傾き {v:.1f}°', tk.color)
+                self._text(d, (head[0], top - fs * 0.8), f'傾き {v:.1f}°', tk.color, key=(K, 'tilt'))
             v = tk.val('low', t)
             if v is not None:
                 side = -face                                     # 腰の横（体の後ろ側）
                 ex = tk.excl_at(t)
                 pos = (hip[0] + side * (hgt * 0.16 + fs * 1.5), hip[1])
-                self._text(d, pos, f'腰 {v:.2f} m' if tk.low_unit == 'm' else f'腰 {v:.2f}', GRAY if ex else tk.color)
+                self._text(d, pos, f'腰 {v:.2f} m' if tk.low_unit == 'm' else f'腰 {v:.2f}', GRAY if ex else tk.color, key=(K, 'low'))
                 if ex:                                           # 集計から外している時間（灰色）
                     why = '立って構えた' if ex == 1 else '跳躍'
-                    self._text(d, (pos[0], pos[1] + fs * 1.0), f'集計外（{why}）', GRAY, size=fs * 0.7)
-        v = tk.val('move', t)
-        if v is not None:
-            mid = (sh + hip) / 2
-            fx = mid[0] + face * (hgt * 0.25 + fs * 2.3)
-            if self.kind == 'kumite':
-                if v <= -MOVE_SHOW:
-                    arr = '←' if face > 0 else '→'               # 相手から離れる向き
-                    self._text(d, (fx, mid[1]), f'{arr} 下がり {abs(v):.1f} m/s', tk.color, box=True)
-                elif v >= MOVE_SHOW:
-                    arr = '→' if face > 0 else '←'
-                    self._text(d, (fx, mid[1]), f'{arr} 前 {v:.1f} m/s', tk.color)
-            elif v >= KATA_MOVE_SHOW:                   # 形: ほとんど動いていない時は出さない（画面をすっきりさせる）
-                arr = '→' if face > 0 else '←'
-                self._text(d, (fx, mid[1]), f'{arr} {v:.1f} m/s', tk.color)
+                    self._text(d, (pos[0], pos[1] + fs * 1.0), f'集計外（{why}）', GRAY, size=fs * 0.7, key=(K, 'excl'))
         # 突（拳の先）
         shown = []
         live = [e for e in tk.punch if e[0] - 0.05 <= t <= e[0] + EVENT_SHOW]
@@ -350,7 +357,7 @@ class Painter:
                 n = np.linalg.norm(dv)
                 dv = dv / n if n > 1e-6 else np.array([face, 0.0])
                 pos = w + dv * fs * 2.2
-                self._text(d, pos, f'突 {sp:.1f} m/s', tk.color)
+                self._text(d, pos, f'突 {sp:.1f} m/s', tk.color, key=(K, 'punch', te))
                 shown.append((te, pos))
         # 組手の技: 引き（秒）と連続の何本目か
         for te, kind, ret, run in [e for e in tk.tech if e[0] - 0.05 <= t <= e[0] + EVENT_SHOW][-1:]:   # いちばん新しい技だけ
@@ -364,8 +371,23 @@ class Painter:
                 j = max(cand, key=lambda j: face * (p[j, 0] - hip[0]))
                 pos = p[j] + np.array([face * fs * 2.2, 0])
                 if kind != 'punch':
-                    self._text(d, pos - [0, fs * 1.15], '蹴り', tk.color)
+                    self._text(d, pos - [0, fs * 1.15], '蹴り', tk.color, key=(K, 'kick', te))
             s = f'引き {ret:.2f}秒' if ret < 0.999 else '引き —'
-            self._text(d, pos, s, tk.color, size=fs * 0.85)
+            self._text(d, pos, s, tk.color, size=fs * 0.85, key=(K, 'hiki', te))
             if run >= 2:
-                self._text(d, pos + np.array([0, fs * 1.05]), f'{run} 連続', tk.color, size=fs * 0.95, box=True)
+                self._text(d, pos + np.array([0, fs * 1.05]), f'{run} 連続', tk.color, size=fs * 0.95, box=True, key=(K, 'run', te))
+        # 移動（突・技の文字の後に置き、重なる時は移動の方をなめらかにずらす。先に置くと、動く移動の文字が突の文字に重なった）
+        v = tk.val('move', t)
+        if v is not None:
+            mid = (sh + hip) / 2
+            fx = mid[0] + face * (hgt * 0.25 + fs * 2.3)
+            if self.kind == 'kumite':
+                if v <= -MOVE_SHOW:
+                    arr = '←' if face > 0 else '→'               # 相手から離れる向き
+                    self._text(d, (fx, mid[1]), f'{arr} 下がり {abs(v):.1f} m/s', tk.color, box=True, key=(K, 'move'))
+                elif v >= MOVE_SHOW:
+                    arr = '→' if face > 0 else '←'
+                    self._text(d, (fx, mid[1]), f'{arr} 前 {v:.1f} m/s', tk.color, key=(K, 'move'))
+            elif v >= KATA_MOVE_SHOW:                   # 形: ほとんど動いていない時は出さない（画面をすっきりさせる）
+                arr = '→' if face > 0 else '←'
+                self._text(d, (fx, mid[1]), f'{arr} {v:.1f} m/s', tk.color, key=(K, 'move'))
