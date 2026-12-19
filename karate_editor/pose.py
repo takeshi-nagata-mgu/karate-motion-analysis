@@ -2161,11 +2161,23 @@ def needs_analysis(item, project=None):
 
 
 def refresh_sides(project):
-    """赤青の入れ替え・左右設定の変更を、再解析せずに反映"""
+    """赤青の入れ替え・左右設定の変更を、再解析せずに反映。
+    赤・青は players のどちらかと同じものだが、保存して読み直すと別々の写しになる。赤・青の方を直した（点の付け直しなど）時に
+    古い players で上書きしないよう、先に赤・青を players に戻す（同じ trace_i の人）。点は今の基準・重みで付け直す（2026-12-19）"""
     for it in project.items:
         m = it.metrics
         if it.kind not in ('kata', 'kumite') or not m or len(m.get('players', [])) != 2:
             continue
+        pl = m['players']
+        for sd in ('red', 'blue'):
+            q = m.get(sd)
+            if q and q.get('trace_i') is not None:
+                for i, p_ in enumerate(pl):
+                    if p_.get('trace_i') == q.get('trace_i'):
+                        pl[i] = q
+        for p_ in pl:
+            if p_.get('metrics'):
+                rescore(p_['metrics'], it.kind)
         _assign(m, it, project.kata_red_side if it.kind == 'kata' else project.kumite_red_side)
 
 

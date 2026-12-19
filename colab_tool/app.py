@@ -58,7 +58,8 @@ def load_video(up, drive):
            + ('' if gpu else '\n\n⚠ GPU が使えません。解析にとても時間がかかります。Colab の「ランタイム」→「ランタイムのタイプを変更」で GPU を選び、最初からやり直してください。'))
     dt = round(1.0 / punch_hifps._fps(info), 5)
     return (st, gr.update(maximum=round(d, 2), value=0.0, step=dt), gr.update(maximum=round(d, 2), value=round(d, 2), step=dt), gr.update(value=img, visible=True, label=VIEW_LABEL),
-            gr.update(value=None, visible=False), msg, _picks_text(st), '')
+            gr.update(value=None, visible=False), msg, _picks_text(st), '',
+            gr.update(value=None))      # ① の欄を空に戻す（ファイルが入ったままだと、次の動画をドラッグ・選択できなかった。2026-12-19）
 
 
 VIEW_LABEL = '画面（⑤ 解析する人の枠の中をクリックして選ぶ）'
@@ -231,7 +232,7 @@ def build():
             with gr.Column(scale=1, min_width=320):
                 # gr.Video は種類（MIME）が video/ の物しか受け付けない。Windows の Chrome などでは .MOV の種類が空になり、
                 # 「Invalid file type」で弾かれた（2026.12.18）。拡張子で受け付けるファイル欄にする（大文字・小文字は区別されない）
-                up = gr.File(label='① 動画（ここにドラッグ、またはクリックして選ぶ。mp4・mov など）', file_count='single', type='filepath', height=180,
+                up = gr.File(label='① 動画（ここにドラッグ、またはクリックして選ぶ。mp4・mov など。続けて別の動画も選べます）', file_count='single', type='filepath', height=180,
                              file_types=['video', '.mp4', '.mov', '.m4v', '.avi', '.mkv', '.webm', '.mts', '.m2ts', '.3gp', '.wmv', '.mpg', '.mpeg'])
                 with gr.Accordion('Google ドライブの動画を使う（大きい動画向け）', open=False):
                     drive = gr.Textbox(label='動画のパス', placeholder='/content/drive/MyDrive/空手/形.mp4',
@@ -266,7 +267,7 @@ def build():
                 view = gr.Image(label=VIEW_LABEL, interactive=False, height=560)
                 out = gr.Video(label='骨格の検出結果（右上の印から保存できます）', visible=False, autoplay=True, height=560)
                 text = gr.Textbox(label='解析結果', lines=22, max_lines=60)
-        outs = [st, t0, t1, view, out, info, picks, text]
+        outs = [st, t0, t1, view, out, info, picks, text, up]
         load_b.click(lambda d: load_video(None, d), [drive], outs)       # ドライブの動画
         up.upload(lambda u: load_video(u, ''), [up], outs)               # アップロードした動画
         for sl, m_, p_, wh in ((t0, t0_m, t0_p, '始め'), (t1, t1_m, t1_p, '終わり')):
